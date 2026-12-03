@@ -1,0 +1,37 @@
+{
+  "manifest_version": 3,
+  "name": "XPath 助手",
+  "version": "1.0.0",
+  "description": "在当前网页查询 XPath、拾取元素并分析 DOM。",
+  "permissions": ["activeTab", "scripting", "storage", "webNavigation", "clipboardWrite"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "icons": {
+    "32": "icons/icon-32.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "XPath 助手",
+    "default_icon": "icons/icon-32.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["frame.js"],
+      "all_frames": true,
+      "match_about_blank": true
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["panel.js"]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["panel.css", "reference.css", "reference.js", "reference-data.js"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ]
+}

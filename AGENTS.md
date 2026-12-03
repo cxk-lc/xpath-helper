@@ -14,8 +14,8 @@
 - 项目为 XPath 助手。旧版技术基线是 Chromium Manifest V3 和原生 JavaScript，新版技术方案以审核后的开发文档为准。
 - `extension/` 是新版代码目录，在实现阶段建立。`xpath-helper/` 存放旧插件原件，已被 Git 忽略。文档中的旧源码链接依赖本地原件，新克隆的工作区需取得原件后才能查看。
 - [需求文档](docs/product-design.md)、[开发文档](docs/tech-design.md)和[逆向报告](XPath助手逆向工程报告.md)是设计输入。[人工验收清单](docs/acceptance-checklist.md)用于登记新版结果。
-- 运行命令：在 Edge 的 `edge://extensions` 中启用开发者模式，加载本地 `xpath-helper/` 以复核旧版。新版加载步骤在建立可运行版本后写入开发文档。
-- 测试命令：用 `node --check` 分别检查旧版的 `background.js`、`content.js` 和 `popup.js`，用独立的 Edge 临时配置和本地测试页面走查扩展。新版测试命令随实现补齐。
+- 运行命令：在 Edge 的 `edge://extensions` 中启用开发者模式并加载新版 `extension/`。旧版复核使用本地 `xpath-helper/`。
+- 测试命令：`node --test tests/reference.test.cjs tests/edge.test.cjs`。依赖与静态检查命令见[新版加载和自测](docs/tech-design.md#8-新版加载和自测)。
 
 ## 范围确认
 

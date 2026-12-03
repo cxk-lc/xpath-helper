@@ -106,14 +106,35 @@ Get-Content -LiteralPath '.\xpath-helper\manifest.json' -Encoding UTF8 -Raw | Co
 
 2026-12-03，用户明确要求开始重新开发。按现有两份文档的可验收条目与用户已确认的界面原型推进。需求文档第 6 节保留为待确认事项。
 
-新版沿用 Chromium Manifest V3、原生 JavaScript 和浏览器 XPath 1.0。扩展直接从 `extension/` 加载。备选方案是引入框架和打包步骤，适用于更大的共享组件需求。当前界面包含一个独立参考页和一个隔离在 Shadow DOM 中的悬浮面板，原生实现可直接加载并降低维护成本。数据仍使用扩展的浏览器本地存储与当前文档内存。
+新版沿用 Chromium Manifest V3、原生 JavaScript 和浏览器 XPath 1.0，扩展版本号为 `1.0.0`。扩展直接从 `extension/` 加载。备选方案是引入框架和打包步骤，适用于更大的共享组件需求。悬浮面板及其各个页签共享同一个 Shadow DOM，原生实现可直接加载并降低维护成本。数据仍使用扩展的浏览器本地存储与当前文档内存。
 
 | 模块 | 职责 |
 | --- | --- |
 | `extension/manifest.json` | 声明工具栏、服务工作线程和 HTTP(S) 页面内容脚本。 |
-| `extension/background.js` | 处理工具栏激活、当前标签页的 frame 路由和参考页打开。 |
+| `extension/background.js` | 处理工具栏激活和当前标签页的 frame 路由。 |
 | `extension/frame.js` | 在对应文档中求值、保存节点引用、高亮并提供 DOM 快照。 |
 | `extension/panel.js` 与 `panel.css` | 构建顶层悬浮面板并维护查询、导航、分析和拾取状态。 |
-| `extension/reference.html` | 提供可搜索的 XPath 示例、帮助及关于入口。 |
+| `extension/reference.js`、`reference-data.js` 与 `reference.css` | 渲染悬浮面板内的 XPath 参考、使用方法和关于作者页签，提供示例数据与样式。 |
 
 开发验证用独立浏览器配置，测试页面和 iframe 从本地两个不同源提供。工具栏通过 `action.onClicked` 接入同一面板开关逻辑，人工验收继续覆盖实际点击入口和视觉效果。
+
+后台用面板消息的发送者绑定当前标签页，按文档标识路由查询和定位。单行 XPath 汇总可访问框架的结果，并单独报告失败框架。两行 XPath 先查询顶层文档中的 iframe，再在唯一对应的子文档查询，利用 iframe 的地址匹配外框与文档。返回属性或文本时，将计数与所属元素的高亮区分处理。DOM 快照随结果在扩展内部传送，节点引用留在各自文档。浏览器本地存储保留最近 XPath 和面板布局，页面局部源码用于当前会话的分析及剪贴板操作。
+
+## 8. 新版加载和自测
+
+1. 在 Edge 的 `edge://extensions` 打开开发人员模式，选择「加载解压缩的扩展」，选择工作区的 `extension/` 目录。
+2. 打开或刷新一个普通 HTTP(S) 网页，点击扩展图标。改动代码后，在扩展管理页重新加载扩展，再刷新测试页。
+
+工作区根目录可运行以下命令。浏览器测试需要 Node.js 22、Edge 和可解析的 `playwright` 包。若 Playwright 来自现有 CLI，可将 `XPATH_PLAYWRIGHT_MODULE` 指向该包目录。
+
+```powershell
+Get-ChildItem .\extension, .\tests -Recurse -File | Where-Object Extension -in '.js','.cjs' | ForEach-Object {
+    node --check $_.FullName
+    if ($LASTEXITCODE -ne 0) { throw $_.FullName }
+}
+node --test .\tests\reference.test.cjs .\tests\edge.test.cjs
+```
+
+测试使用临时浏览器配置和本地样例页。参考逻辑检查搜索和分类。Edge 端到端从工具栏监听器使用的开关函数打开面板，验证版本号、查询、分析、拾取、同页页签切换、复制、布局和权限边界。结果登记在[验收清单](acceptance-checklist.md#4-交付物检查)。
+
+交接记录的 pre-commit 钩子依赖 Python。若命令行的 `python` 指向应用商店别名，可在提交所在的 PowerShell 会话将 `$env:HANDOFF_PYTHON` 设为本机 `python.exe` 的绝对路径。

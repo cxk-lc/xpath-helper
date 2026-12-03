@@ -80,8 +80,3 @@ export function searchExamples(query, categoryId = "all") {
     return terms.every((term) => fields.includes(term));
   });
 }
-
-export function referenceSection(search) {
-  const requested = new URLSearchParams(search).get("section");
-  return requested === "help" || requested === "about" ? requested : "examples";
-}

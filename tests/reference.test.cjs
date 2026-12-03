@@ -23,12 +23,3 @@ test("selected category and all search terms must match", async () => {
   assert.equal(searchExamples("   ").length, searchExamples("", "all").length);
   assert.ok(categories.slice(1).every((category) => searchExamples("", category.id).length > 0));
 });
-
-test("resolves known routes and defaults to the example library", async () => {
-  const { referenceSection } = await data;
-  assert.equal(referenceSection(""), "examples");
-  assert.equal(referenceSection("?section=examples"), "examples");
-  assert.equal(referenceSection("?section=help"), "help");
-  assert.equal(referenceSection("?section=about"), "about");
-  assert.equal(referenceSection("?section=unsupported"), "examples");
-});

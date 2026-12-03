@@ -1,0 +1,326 @@
+const assert = require('node:assert/strict');
+const { mkdtemp, rm } = require('node:fs/promises');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { chromium } = require(process.env.XPATH_PLAYWRIGHT_MODULE || 'playwright');
+
+const extension = path.resolve(__dirname, '../extension');
+
+async function serve(body, headers = {}) {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...headers });
+    response.end(body);
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return { server, url: `http://127.0.0.1:${server.address().port}/` };
+}
+
+async function toggle(worker) {
+  return worker.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    return togglePanel(tab);
+  });
+}
+
+async function highlighted(pageOrFrame, kind = 'active') {
+  await pageOrFrame.locator(`#xpath-assistant-highlights [data-highlight="${kind}"]`).first()
+    .waitFor({ state: 'visible' });
+}
+
+test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async (t) => {
+  const child = await serve(`<!doctype html><meta charset="utf-8"><title>子页面</title>
+    <main><button id="child" class="target">子框架</button></main>`);
+  t.after(() => child.server.close());
+  const parent = await serve(`<!doctype html><meta charset="utf-8"><title>XPath 测试页</title>
+    <style>body{margin:30px}button{margin:4px}iframe{display:block;width:420px;height:150px}</style>
+    <a href="/next">默认链接</a><main id="orders">
+      <button id="first" class="target">待处理</button>
+      <button id="second" class="target">处理中</button>
+      <button id="resolved">已完成</button>
+    </main><iframe id="child-frame" src="${child.url}"></iframe>`);
+  t.after(() => parent.server.close());
+
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'xpath-edge-test-'));
+  let context;
+  t.after(async () => {
+    await context?.close();
+    // Use a temporary profile that was created for this test run.
+    await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  });
+  context = await chromium.launchPersistentContext(profile, {
+    channel: 'msedge',
+    headless: process.env.XPATH_SHOW_BROWSER !== '1',
+    viewport: { width: 1150, height: 850 },
+    ignoreDefaultArgs: ['--disable-extensions'],
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+  });
+  context.setDefaultTimeout(8000);
+  const page = context.pages()[0] || await context.newPage();
+  await page.goto(parent.url);
+  const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: parent.url});
+  const frame = page.frameLocator('#child-frame');
+  const root = page.locator('#xpath-assistant-root');
+  const input = root.getByRole('textbox', { name: 'XPath 表达式' });
+  const expand = root.getByRole('button', { name: '展开面板', exact: true });
+  const execute = root.getByRole('button', { name: '执行并高亮', exact: true });
+  const clear = root.getByRole('button', { name: '清除高亮', exact: true });
+  const panel = root.getByRole('complementary', { name: 'XPath 助手悬浮面板' });
+
+  await testStep('加载 1.0.0、打开和关闭面板、展开快捷键', async () => {
+    assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().version), '1.0.0');
+    assert.equal(await worker.evaluate(() => chrome.action.onClicked.hasListeners()), true);
+    assert.deepEqual(await toggle(worker), {ok: true});
+    await input.waitFor();
+    assert.equal(await input.inputValue(), '//a[@href]');
+    const shortcuts = root.getByRole('button', { name: /快捷键/ }).first();
+    await shortcuts.click();
+    const shortcutList = root.getByRole('region', { name: '所有快捷键' });
+    await shortcutList.getByText('Esc', { exact: true }).waitFor();
+    await shortcutList.locator('kbd').filter({hasText: /^Ctrl/}).first().waitFor();
+    await shortcutList.locator('kbd').filter({hasText: /Enter/}).first().waitFor();
+    await toggle(worker);
+    await root.waitFor({ state: 'detached' });
+    await toggle(worker);
+    await input.waitFor();
+  });
+
+  await testStep('跨来源查询、循环跳转、分析和清除', async () => {
+    await input.fill('//button[@class="target"]');
+    await input.press('Control+Enter');
+    await highlighted(page);
+    await expand.click();
+    await root.getByText('待处理', { exact: true }).first().waitFor();
+    await root.getByText('处理中', { exact: true }).first().waitFor();
+    await root.getByText('子框架', { exact: true }).first().waitFor();
+    const previous = root.getByRole('button', { name: '上一项', exact: true });
+    const next = root.getByRole('button', { name: '下一项', exact: true });
+    await previous.click();
+    await highlighted(frame);
+    await next.click();
+    await highlighted(page);
+    const source = root.locator('pre[aria-label="当前节点源码"]');
+    await source.filter({hasText: /<button id="first"/}).waitFor();
+    await root.getByRole('button', { name: '复制分析', exact: true }).click();
+    await root.getByText(/已复制分析/).waitFor();
+    const analysis = await page.evaluate(() => navigator.clipboard.readText());
+    assert.match(analysis, /<main id="orders"/);
+    assert.match(analysis, /后一兄弟节点源码：\s*<button id="second"/);
+    await root.getByRole('button', { name: 'main#orders', exact: true }).click();
+    await source.filter({hasText: /<main id="orders"/}).waitFor();
+    await clear.click();
+    await page.locator('#xpath-assistant-highlights [data-highlight]').first().waitFor({ state: 'hidden' });
+    await frame.locator('#xpath-assistant-highlights [data-highlight]').first().waitFor({ state: 'hidden' });
+    assert.equal(await input.inputValue(), '//button[@class="target"]');
+  });
+
+  await testStep('iframe 路径、属性节点和文本节点', async () => {
+    await input.fill('//*[@id="child-frame"]\n//*[@id="child"]');
+    await execute.click();
+    await highlighted(frame);
+    await expand.click();
+    await root.getByText('子框架', { exact: true }).first().waitFor();
+    await root.getByRole('button', { name: '重新校验', exact: true }).click();
+    await highlighted(frame);
+    await expand.click();
+    assert.equal((await input.inputValue()).split('\n').length, 2);
+    await input.fill('//*[@id="first"]/@id | //*[@id="first"]/text()');
+    await execute.click();
+    await highlighted(page);
+    await expand.click();
+    await root.getByText(/2\s*条|1\s*\/\s*2/).first().waitFor();
+    await input.fill('/html/*[last()]');
+    await execute.click();
+    await expand.click();
+    await root.locator('.node-label').filter({hasText: 'body'}).first().waitFor();
+    await clear.click();
+  });
+
+  await testStep('空输入、非法表达式、标量和零命中', async () => {
+    for (const [xpath, feedback] of [
+      ['', /输入 XPath/],
+      ['//[', /无效|非法|语法/],
+      ['count(//button)', /返回节点/],
+      ['//*[@id="missing"]', /0\s*条|0\s*\/\s*0|未找到/],
+    ]) {
+      await input.fill(xpath);
+      await execute.click();
+      await input.waitFor();
+      await root.getByText(feedback).first().waitFor();
+    }
+  });
+
+  await testStep('部分 frame 不可访问时保留成功结果', async () => {
+    await page.evaluate(() => {
+      const restricted = document.createElement('iframe');
+      restricted.id = 'restricted-frame';
+      restricted.src = 'data:text/html,<p>Restricted</p>';
+      document.body.append(restricted);
+    });
+    await page.frameLocator('#restricted-frame').getByText('Restricted', { exact: true }).waitFor();
+    await input.fill('//*[@id="first"]');
+    await execute.click();
+    await expand.click();
+    await root.getByText(/匹配 1 条，1 个框架查询失败/).waitFor();
+    await page.locator('#restricted-frame').evaluate((element) => element.remove());
+    await clear.click();
+  });
+
+  await testStep('三种拾取和子框架回传', async () => {
+    await root.getByRole('button', { name: '拾取元素', exact: true }).click();
+    await page.locator('#first').hover();
+    await highlighted(page, 'hover');
+    await page.locator('#first').click();
+    await highlighted(page);
+    await input.waitFor();
+    assert.match(await input.inputValue(), /first/);
+
+    await root.getByRole('button', { name: '拾取多个', exact: true }).click();
+    await page.locator('#first').hover();
+    await highlighted(page, 'hover');
+    await page.locator('#first').click();
+    await page.locator('#second').click();
+    await page.keyboard.press('Escape');
+    await input.waitFor();
+    await root.getByText(/2\s*条|1\s*\/\s*2/).first().waitFor();
+
+    await root.getByRole('button', { name: '拾取相似', exact: true }).click();
+    await page.locator('#first').hover();
+    await highlighted(page, 'hover');
+    await page.locator('#first').click();
+    await input.waitFor();
+    await root.getByText('处理中', { exact: true }).first().waitFor();
+
+    await root.getByRole('button', { name: '拾取元素', exact: true }).click();
+    await frame.locator('#child').hover();
+    await highlighted(frame, 'hover');
+    await frame.locator('#child').click();
+    await highlighted(frame);
+    await input.waitFor();
+    assert.match(await input.inputValue(), /child-frame[^\n]*\n.*child/);
+  });
+
+  await testStep('分析提示词与面板内参考、帮助和关于作者', async () => {
+    const xpath = await input.inputValue();
+    const position = root.locator('#match-position');
+    const source = root.locator('pre[aria-label="当前节点源码"]');
+    const matchedPosition = await position.textContent();
+    const matchedSource = await source.textContent();
+    assert.equal(matchedPosition, '1/1');
+    await root.getByRole('button', { name: '复制 AI 提示词', exact: true }).click();
+    await root.getByText(/已复制.*AI 提示词.*字符/).waitFor();
+    const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+    assert.match(clipboard, /child-frame/);
+    assert.match(clipboard, /<button id="child"/);
+
+    const tabsBefore = await browserTabState();
+    const reference = root.locator('#examples-section');
+    const search = reference.locator('#sample-search');
+    await root.getByRole('tab', { name: 'XPath 参考', exact: true }).click();
+    await reference.waitFor();
+    await input.waitFor({state: 'hidden'});
+    await search.fill('sibling');
+    await reference.locator('#example-list').getByText(/following-sibling/).first().waitFor();
+    await reference.getByRole('button', { name: '复制示例：查找紧随标签的输入框', exact: true }).click();
+    await root.getByRole('status').filter({hasText: /^已复制 XPath。$/}).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+      "//label[@for='email']/following-sibling::input[1]");
+
+    await root.getByRole('tab', { name: '使用方法', exact: true }).click();
+    await root.locator('#help-section').waitFor();
+    await reference.waitFor({state: 'hidden'});
+    const authorTab = root.getByRole('tab', { name: '关于作者', exact: true });
+    await authorTab.click();
+    const about = root.locator('#about-section');
+    await about.waitFor();
+    await about.locator('a[href="https://github.com/cxk-lc"]').waitFor();
+    await about.getByRole('button', { name: '复制作者链接', exact: true }).click();
+    await root.getByRole('status').filter({hasText: /^已复制作者链接。$/}).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'https://github.com/cxk-lc');
+    assert.deepEqual(await browserTabState(), tabsBefore);
+
+    await authorTab.press('ArrowRight');
+    const selectedQuery = root.getByRole('tab', { name: '查询', exact: true, selected: true });
+    await selectedQuery.waitFor();
+    assert.equal(await selectedQuery.evaluate((tab) => tab === tab.getRootNode().activeElement), true);
+    await selectedQuery.press('ArrowLeft');
+    await about.waitFor();
+    assert.equal(await authorTab.evaluate((tab) => tab === tab.getRootNode().activeElement), true);
+
+    await root.getByRole('tab', { name: 'XPath 参考', exact: true }).click();
+    await search.waitFor();
+    assert.equal(await search.inputValue(), 'sibling');
+    await root.getByRole('tab', { name: '查询', exact: true }).click();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), xpath);
+    assert.equal(await position.textContent(), matchedPosition);
+    assert.equal(await source.textContent(), matchedSource);
+    await highlighted(frame);
+  });
+
+  await testStep('面板拖动、缩放、缩小视口和布局恢复', async () => {
+    const xpath = await input.inputValue();
+    const initial = await panel.boundingBox();
+    const header = await root.getByRole('heading', { name: 'XPath 助手', exact: true }).boundingBox();
+    await drag(header.x + 8, header.y + 8, -90, 30);
+    const moved = await panel.boundingBox();
+    assert.ok(moved.x < initial.x - 50);
+    const resize = await root.locator('.resize').boundingBox();
+    await drag(resize.x + 5, resize.y + 5, -44, -36);
+    const resized = await panel.boundingBox();
+    assert.ok(resized.width < moved.width - 20);
+    await root.getByRole('button', { name: '收起面板', exact: true }).click();
+    await page.setViewportSize({width: 520, height: 520});
+    await expand.click();
+    const clamped = await panel.boundingBox();
+    assert.ok(clamped.x >= 0 && clamped.y >= 0 && clamped.x + clamped.width <= 520 && clamped.y + clamped.height <= 520);
+    await page.setViewportSize({width: 1150, height: 850});
+    await toggle(worker);
+    await root.waitFor({ state: 'detached' });
+    await toggle(worker);
+    await input.waitFor();
+    assert.equal(await input.inputValue(), xpath);
+    assert.equal(Math.round((await panel.boundingBox()).width), Math.round(resized.width));
+  });
+
+  await testStep('严格 CSP 页面仍可打开面板并查询', async () => {
+    const strict = await serve('<!doctype html><p id="target">严格 CSP 测试节点</p>', {
+      'Content-Security-Policy': "default-src 'none'; script-src 'none'; style-src 'none'; connect-src 'none'",
+    });
+    t.after(() => strict.server.close());
+    await page.goto(strict.url);
+    assert.deepEqual(await toggle(worker), {ok: true});
+    await input.fill('//*[@id="target"]');
+    await execute.click();
+    await highlighted(page);
+    await expand.click();
+    await root.getByText('严格 CSP 测试节点', { exact: true }).waitFor();
+  });
+
+  async function drag(x, y, dx, dy) {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, {steps: 8});
+    await page.mouse.up();
+  }
+
+  async function browserTabState() {
+    return worker.evaluate(async () => {
+      const tabs = await chrome.tabs.query({});
+      return {
+        count: tabs.length,
+        active: tabs.filter((tab) => tab.active).map((tab) => tab.id).sort((a, b) => a - b),
+      };
+    });
+  }
+
+  async function testStep(name, run) {
+    await run();
+    t.diagnostic(name);
+  }
+});
