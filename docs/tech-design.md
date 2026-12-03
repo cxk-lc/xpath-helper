@@ -101,3 +101,19 @@ Get-Content -LiteralPath '.\xpath-helper\manifest.json' -Encoding UTF8 -Raw | Co
 ```
 
 既有 Edge 实测覆盖单行及链式 iframe 查询、列表跳转、属性与文本节点、高亮、三种拾取及最近查询恢复。D-01 至 D-05 均保留了现象或原因记录。实际工具栏鼠标点击、Chrome 实机、受限页、剪贴板权限及更多嵌套 frame 组合仍待验证。
+
+## 7. 新版实现基线与开工记录
+
+2026-12-03，用户明确要求开始重新开发。按现有两份文档的可验收条目与用户已确认的界面原型推进。需求文档第 6 节保留为待确认事项。
+
+新版沿用 Chromium Manifest V3、原生 JavaScript 和浏览器 XPath 1.0。扩展直接从 `extension/` 加载。备选方案是引入框架和打包步骤，适用于更大的共享组件需求。当前界面包含一个独立参考页和一个隔离在 Shadow DOM 中的悬浮面板，原生实现可直接加载并降低维护成本。数据仍使用扩展的浏览器本地存储与当前文档内存。
+
+| 模块 | 职责 |
+| --- | --- |
+| `extension/manifest.json` | 声明工具栏、服务工作线程和 HTTP(S) 页面内容脚本。 |
+| `extension/background.js` | 处理工具栏激活、当前标签页的 frame 路由和参考页打开。 |
+| `extension/frame.js` | 在对应文档中求值、保存节点引用、高亮并提供 DOM 快照。 |
+| `extension/panel.js` 与 `panel.css` | 构建顶层悬浮面板并维护查询、导航、分析和拾取状态。 |
+| `extension/reference.html` | 提供可搜索的 XPath 示例、帮助及关于入口。 |
+
+开发验证用独立浏览器配置，测试页面和 iframe 从本地两个不同源提供。工具栏通过 `action.onClicked` 接入同一面板开关逻辑，人工验收继续覆盖实际点击入口和视觉效果。
