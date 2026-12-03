@@ -10,7 +10,8 @@
   let activeElement = null;
   let hoverElement = null;
   let overlay = null;
-  let overlayRoot = null;
+  let highlightLayer = null;
+  let highlightFlash = null;
   let drawRequest = 0;
   let picker = null;
   let pageSnapshot = null;
@@ -207,6 +208,8 @@
   }
 
   function replaceMatches(nodes) {
+    highlightFlash?.cancel();
+    highlightFlash = null;
     elements.clear();
     activeElement = null;
     return nodes.map(node => {
@@ -234,7 +237,9 @@
       overlay = document.createElement('xpath-assistant-highlights');
       overlay.id = 'xpath-assistant-highlights';
       overlay.style.cssText = 'all:initial!important;position:fixed!important;inset:0!important;z-index:2147483646!important;pointer-events:none!important';
-      overlayRoot = overlay.attachShadow({mode: 'open'});
+      highlightLayer = document.createElement('div');
+      highlightLayer.dataset.highlightLayer = '';
+      overlay.attachShadow({mode: 'open'}).append(highlightLayer);
     }
     if (!overlay.isConnected) document.documentElement.append(overlay);
     const outlines = document.createDocumentFragment();
@@ -246,17 +251,29 @@
       if (!width || !height || right < 0 || bottom < 0 || left > innerWidth || top > innerHeight) continue;
       const kind = element === hoverElement ? 'hover' : element === activeElement ? 'active' : 'match';
       const color = kind === 'hover' ? '#b45309' : '#2449dc';
-      const line = kind === 'active' ? '3px solid' : kind === 'hover' ? '2px dashed' : '2px solid';
+      const line = kind === 'active' ? '5px solid' : kind === 'hover' ? '3px dashed' : '4px solid';
       const outline = document.createElement('div');
       outline.dataset.highlight = kind;
       outline.style.cssText = `position:fixed;box-sizing:border-box;pointer-events:none;border:${line} ${color};border-radius:3px;left:${left}px;top:${top}px;width:${width}px;height:${height}px;background:${kind === 'hover' ? '#f59e0b20' : '#2449dc14'}`;
       outlines.append(outline);
     }
-    overlayRoot.replaceChildren(outlines);
+    highlightLayer.replaceChildren(outlines);
   }
 
   function scheduleHighlights() {
     if (!drawRequest && (elements.size || hoverElement)) drawRequest = requestAnimationFrame(drawHighlights);
+  }
+
+  async function flashHighlights() {
+    if (!highlightLayer?.isConnected || !elements.size) return {ok: true};
+    highlightFlash?.cancel();
+    highlightFlash = highlightLayer.animate([
+      {opacity: 1, easing: 'step-end'},
+      {opacity: 0.2, offset: 0.5},
+      {opacity: 0.2},
+    ], {duration: 500, iterations: 3});
+    await highlightFlash.finished.catch(() => {});
+    return {ok: true};
   }
 
   window.addEventListener('scroll', scheduleHighlights, {capture: true, passive: true});
@@ -474,6 +491,10 @@
 
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (sender.id !== chrome.runtime.id || !message.type?.startsWith('xpath:frame-')) return;
+    if (message.type === 'xpath:frame-flash') {
+      flashHighlights().then(respond, () => respond({ok: false, error: '无法播放高亮动画'}));
+      return true;
+    }
     try {
       const result = handleFrameMessage(message);
       if (result !== undefined) respond(result);

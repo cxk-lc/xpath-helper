@@ -99,7 +99,7 @@ async function clearFrames(tabId, frames) {
   return {ok: true};
 }
 
-async function queryFrames(tabId, source) {
+async function queryFrames(tabId, {xpath: source, queryId}, requester) {
   const frames = await availableFrames(tabId);
   await clearFrames(tabId, frames);
   const lines = typeof source === 'string' ? source.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : [];
@@ -130,18 +130,24 @@ async function queryFrames(tabId, source) {
     const result = await sendFrame(tabId, frame, {type: 'xpath:frame-query', xpath: second || first}, true);
     if (!result.ok) return {error: {frameId: frame.frameId, error: result.error}};
     const framePrefix = prefix || (frame.parentFrameId === 0 && result.matches.length ? await iframePath(tabId, frames, frame) : '');
-    return {matches: identifyMatches(result.matches, frame, framePrefix)};
+    return {frame, matches: identifyMatches(result.matches, frame, framePrefix)};
   }));
   const matches = [];
+  const matchedFrames = [];
   let successfulFrames = 0;
   for (const result of responses) {
     if (result.error) failures.push(result.error);
     else {
       successfulFrames += 1;
+      if (result.matches.length) matchedFrames.push(result.frame);
       for (const match of result.matches) matches.push(match);
     }
   }
   if (failures.length && !successfulFrames) return queryFailure(failures[0].error, failures);
+  if (matchedFrames.length) {
+    void broadcastFrames(tabId, matchedFrames, {type: 'xpath:frame-flash'})
+      .then(() => sendFrame(tabId, requester, {type: 'xpath:flash-ended', queryId}));
+  }
   return {ok: true, matches, failures};
 }
 
@@ -211,10 +217,10 @@ async function forwardPicker(tabId, message, sender) {
   });
 }
 
-async function handlePanel(tabId, message) {
+async function handlePanel(tabId, message, sender) {
   switch (message.type) {
     case 'xpath:query':
-      return queryFrames(tabId, message.xpath);
+      return queryFrames(tabId, message, sender);
     case 'xpath:focus':
       return focusMatch(tabId, message.frameId, message.index);
     case 'xpath:clear':
@@ -232,7 +238,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const fromPanel = sender.frameId === 0 && panelCommands.has(message?.type);
   const fromPicker = pickerCommands.has(message?.type);
   if (!fromPanel && !fromPicker) return;
-  queueTabOperation(tabId, () => fromPanel ? handlePanel(tabId, message) : forwardPicker(tabId, message, sender))
+  queueTabOperation(tabId, () => fromPanel ? handlePanel(tabId, message, sender) : forwardPicker(tabId, message, sender))
     .then(respond, error => respond({ok: false, error: error.message || 'XPath 助手操作失败'}));
   return true;
 });

@@ -8,9 +8,11 @@
   const MODES = {single: "拾取元素", multi: "拾取多个", similar: "拾取相似"};
   const GAP = 8;
   const BALL_SIZE = 48;
+  const AUTO_EXPAND_DELAY_MS = 500;
   let view;
   let toolbarQueue = Promise.resolve();
   let styles;
+  let nextQueryId = 0;
 
   function element(tag, properties = {}, ...children) {
     const node = document.createElement(tag);
@@ -107,6 +109,7 @@
   }
 
   function collapse(current, collapsed, persist = false) {
+    if (!collapsed || persist) current.awaitingFlash = null;
     current.collapsed = collapsed;
     current.refs.panel.hidden = collapsed;
     current.refs.ball.hidden = !collapsed;
@@ -336,6 +339,8 @@
       return;
     }
     const operation = ++current.operation;
+    const queryId = ++nextQueryId;
+    current.awaitingFlash = {queryId, operation};
     current.mode = undefined;
     renderPicker(current);
     current.refs.input.value = xpath;
@@ -344,7 +349,7 @@
     setStatus(current, "正在查询…");
     collapse(current, true);
     save({xpathQuery: xpath});
-    const response = await send("query", {xpath});
+    const response = await send("query", {xpath, queryId});
     if (view !== current || operation !== current.operation) return;
     const matches = response?.matches ?? [];
     const failureCount = response?.failures?.length ?? 0;
@@ -744,6 +749,19 @@
       toolbarQueue.then(() => sendResponse({ok: true}),
         (error) => sendResponse({ok: false, error: error.message}));
       return true;
+    }
+    if (message.type === "xpath:flash-ended") {
+      const current = view;
+      const pending = current?.awaitingFlash;
+      if (pending && pending.queryId === message.queryId && pending.operation === current.operation) {
+        setTimeout(() => {
+          if (view === current && current.awaitingFlash === pending && current.operation === pending.operation) {
+            collapse(current, false);
+          }
+        }, AUTO_EXPAND_DELAY_MS);
+      }
+      sendResponse({ok: true});
+      return false;
     }
     if (view && message.type === "xpath:picked") receivePicked(view, message);
     if (view && message.type === "xpath:picker-ended") endPicker(view);

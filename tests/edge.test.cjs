@@ -28,8 +28,83 @@ async function toggle(worker) {
 }
 
 async function highlighted(pageOrFrame, kind = 'active') {
-  await pageOrFrame.locator(`#xpath-assistant-highlights [data-highlight="${kind}"]`).first()
-    .waitFor({ state: 'visible' });
+  const outline = pageOrFrame.locator(`#xpath-assistant-highlights [data-highlight="${kind}"]`).first();
+  await outline.waitFor({ state: 'visible' });
+  return outline;
+}
+
+function highlightsLayer(pageOrFrame) {
+  return pageOrFrame.locator('#xpath-assistant-highlights [data-highlight-layer]');
+}
+
+async function outlineStyle(outline) {
+  return outline.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return [style.borderTopWidth, style.borderTopStyle];
+  });
+}
+
+async function withFlash(layer, run) {
+  const animation = await layer.evaluateHandle(async (element) => {
+    const deadline = performance.now() + 1000;
+    while (performance.now() < deadline) {
+      const [current] = element.getAnimations();
+      if (current) return current;
+      await new Promise((resolve) => setTimeout(resolve, 16));
+    }
+    throw new Error('没有检测到闪烁动画');
+  });
+  try {
+    return await animation.evaluate(run);
+  } finally {
+    await animation.dispose();
+  }
+}
+
+async function verifyFlash(layer) {
+  const flash = await withFlash(layer, async (animation) => {
+    const element = animation.effect.target;
+    const animationCount = element.getAnimations().length;
+    window.xpathTestFlash = animation;
+    const {duration, iterations} = animation.effect.getTiming();
+    const playState = animation.playState;
+    // Sample the effect at fixed times so independently scheduled frames use the same checkpoints.
+    animation.pause();
+    await animation.ready;
+    const opacity = [125, 375, 625, 875, 1125, 1375].map((time) => {
+      animation.currentTime = time;
+      return Number(getComputedStyle(element).opacity);
+    });
+    animation.currentTime = 375;
+    return {animationCount, duration, iterations, playState, opacity};
+  });
+  assert.equal(flash.animationCount, 1);
+  assert.equal(flash.playState, 'running');
+  assert.equal(flash.duration, 500);
+  assert.equal(flash.iterations, 3);
+  for (const [index, expected] of [1, 0.2, 1, 0.2, 1, 0.2].entries()) {
+    assert.ok(Math.abs(flash.opacity[index] - expected) <= 0.01,
+      `闪烁样本 ${index + 1} 的实际不透明度 ${flash.opacity[index]}，预期 ${expected}`);
+  }
+}
+
+async function pauseFlash(layer) {
+  assert.equal(await withFlash(layer, async (animation) => {
+    animation.pause();
+    await animation.ready;
+    return animation.playState;
+  }), 'paused');
+}
+
+async function finishFlash(layer) {
+  const result = await withFlash(layer, async (animation) => {
+    const element = animation.effect.target;
+    animation.finish();
+    await animation.finished;
+    return {opacity: Number(getComputedStyle(element).opacity), finishedAt: performance.now()};
+  });
+  assert.equal(result.opacity, 1);
+  return result.finishedAt;
 }
 
 test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async (t) => {
@@ -68,6 +143,7 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
   const root = page.locator('#xpath-assistant-root');
   const input = root.getByRole('textbox', { name: 'XPath 表达式' });
   const expand = root.getByRole('button', { name: '展开面板', exact: true });
+  const collapse = root.getByRole('button', { name: '收起面板', exact: true });
   const execute = root.getByRole('button', { name: '执行并高亮', exact: true });
   const clear = root.getByRole('button', { name: '清除高亮', exact: true });
   const panel = root.getByRole('complementary', { name: 'XPath 助手悬浮面板' });
@@ -90,10 +166,14 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await input.waitFor();
   });
 
-  await testStep('跨来源查询、循环跳转、分析和清除', async () => {
+  await testStep('跨来源查询、高亮闪烁、循环跳转、分析和清除', async () => {
     await input.fill('//button[@class="target"]');
     await input.press('Control+Enter');
-    await highlighted(page);
+    const activeOutline = await highlighted(page);
+    const layers = [highlightsLayer(page), highlightsLayer(frame)];
+    await Promise.all(layers.map(verifyFlash));
+    assert.deepEqual(await outlineStyle(activeOutline), ['5px', 'solid']);
+    assert.deepEqual(await outlineStyle(await highlighted(page, 'match')), ['4px', 'solid']);
     await expand.click();
     await root.getByText('待处理', { exact: true }).first().waitFor();
     await root.getByText('处理中', { exact: true }).first().waitFor();
@@ -101,9 +181,15 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     const previous = root.getByRole('button', { name: '上一项', exact: true });
     const next = root.getByRole('button', { name: '下一项', exact: true });
     await previous.click();
-    await highlighted(frame);
+    assert.deepEqual(await outlineStyle(await highlighted(frame)), ['5px', 'solid']);
     await next.click();
     await highlighted(page);
+    for (const layer of layers) {
+      assert.deepEqual(await layer.evaluate((element) => {
+        const [animation] = element.getAnimations();
+        return [animation === window.xpathTestFlash, animation?.playState, animation?.currentTime];
+      }), [true, 'paused', 375]);
+    }
     const source = root.locator('pre[aria-label="当前节点源码"]');
     await source.filter({hasText: /<button id="first"/}).waitFor();
     await root.getByRole('button', { name: '复制分析', exact: true }).click();
@@ -116,27 +202,123 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await clear.click();
     await page.locator('#xpath-assistant-highlights [data-highlight]').first().waitFor({ state: 'hidden' });
     await frame.locator('#xpath-assistant-highlights [data-highlight]').first().waitFor({ state: 'hidden' });
+    for (const pageOrFrame of [page, frame]) {
+      assert.equal(await pageOrFrame.locator('body').evaluate(() => {
+        const state = window.xpathTestFlash.playState;
+        delete window.xpathTestFlash;
+        return state;
+      }), 'idle');
+    }
     assert.equal(await input.inputValue(), '//button[@class="target"]');
+  });
+
+  await testStep('等最后一个框架闪完再等 500 毫秒自动展开', async () => {
+    await input.fill('//button[@class="target"]');
+    await execute.click();
+    await highlighted(page);
+    const mainLayer = highlightsLayer(page);
+    const childLayer = highlightsLayer(frame);
+    await Promise.all([pauseFlash(mainLayer), pauseFlash(childLayer)]);
+    await expand.waitFor();
+    await finishFlash(childLayer);
+    // A fixed two-second timer must not reopen the panel while the main frame is still paused.
+    await staysCollapsed(2150);
+
+    const delay = await withFlash(mainLayer, (animation) => {
+      const panelRoot = document.querySelector('#xpath-assistant-root').shadowRoot;
+      const panel = panelRoot.querySelector('aside[aria-label="XPath 助手悬浮面板"]');
+      if (!panel.hidden) throw new Error('最后一个动画结束前面板应保持收起');
+      return new Promise((resolve, reject) => {
+        const observer = new MutationObserver(() => {
+          if (panel.hidden) return;
+          observer.disconnect();
+          clearTimeout(timeout);
+          resolve(performance.now() - finishTime);
+        });
+        const timeout = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error('最后一个动画结束后面板未自动展开'));
+        }, 2500);
+        observer.observe(panel, {attributes: true, attributeFilter: ['hidden']});
+        const finishTime = performance.now();
+        animation.finish();
+      });
+    });
+    assert.ok(delay >= 490, `动画结束后仅 ${delay.toFixed(1)} 毫秒就展开了面板`);
+    t.diagnostic(`最后一个动画结束后 ${Math.round(delay)} 毫秒展开面板`);
+    assert.equal(await root.locator('#match-position').textContent(), '1/3');
+    await highlighted(page);
+  });
+
+  await testStep('手动收起、后续查询和关闭时处理先前高亮', async () => {
+    const mainXPath = '//*[@id="first"]';
+    const childXPath = '//*[@id="child"]';
+    const mainLayer = highlightsLayer(page);
+    const childLayer = highlightsLayer(frame);
+
+    await input.fill(mainXPath);
+    await execute.click();
+    await highlighted(page);
+    await pauseFlash(mainLayer);
+    const finishedAt = await finishFlash(mainLayer);
+    await staysCollapsed(100);
+    await expand.click();
+    await collapse.click();
+    const manualDelay = await page.evaluate((finished) => performance.now() - finished, finishedAt);
+    assert.ok(manualDelay < 500, `手动收起用时 ${manualDelay.toFixed(1)} 毫秒，超出等待窗口`);
+    await staysCollapsed(600);
+    await expand.click();
+
+    await input.fill(mainXPath);
+    await execute.click();
+    await highlighted(page);
+    await pauseFlash(mainLayer);
+    await expand.click();
+    await input.fill(childXPath);
+    await execute.click();
+    await highlighted(frame);
+    await pauseFlash(childLayer);
+    await mainLayer.waitFor({state: 'detached'});
+    await staysCollapsed();
+    await finishFlash(childLayer);
+    await input.waitFor();
+    assert.equal(await input.inputValue(), childXPath);
+    assert.equal(await root.locator('#match-position').textContent(), '1/1');
+
+    await input.fill(mainXPath);
+    await execute.click();
+    await highlighted(page);
+    await pauseFlash(mainLayer);
+    assert.deepEqual(await toggle(worker), {ok: true});
+    await root.waitFor({state: 'detached'});
+    await mainLayer.waitFor({state: 'detached'});
+    assert.deepEqual(await toggle(worker), {ok: true});
+    await input.waitFor();
+    await collapse.click();
+    await staysCollapsed();
+    await expand.click();
   });
 
   await testStep('iframe 路径、属性节点和文本节点', async () => {
     await input.fill('//*[@id="child-frame"]\n//*[@id="child"]');
     await execute.click();
     await highlighted(frame);
-    await expand.click();
+    await finishFlash(highlightsLayer(frame));
+    await input.waitFor();
+    await highlighted(frame);
     await root.getByText('子框架', { exact: true }).first().waitFor();
     await root.getByRole('button', { name: '重新校验', exact: true }).click();
     await highlighted(frame);
-    await expand.click();
+    await input.waitFor();
     assert.equal((await input.inputValue()).split('\n').length, 2);
     await input.fill('//*[@id="first"]/@id | //*[@id="first"]/text()');
     await execute.click();
     await highlighted(page);
-    await expand.click();
+    await input.waitFor();
     await root.getByText(/2\s*条|1\s*\/\s*2/).first().waitFor();
     await input.fill('/html/*[last()]');
     await execute.click();
-    await expand.click();
+    await input.waitFor();
     await root.locator('.node-label').filter({hasText: 'body'}).first().waitFor();
     await clear.click();
   });
@@ -165,7 +347,7 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await page.frameLocator('#restricted-frame').getByText('Restricted', { exact: true }).waitFor();
     await input.fill('//*[@id="first"]');
     await execute.click();
-    await expand.click();
+    await input.waitFor();
     await root.getByText(/匹配 1 条，1 个框架查询失败/).waitFor();
     await page.locator('#restricted-frame').evaluate((element) => element.remove());
     await clear.click();
@@ -174,9 +356,11 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
   await testStep('三种拾取和子框架回传', async () => {
     await root.getByRole('button', { name: '拾取元素', exact: true }).click();
     await page.locator('#first').hover();
-    await highlighted(page, 'hover');
+    assert.deepEqual(await outlineStyle(await highlighted(page, 'hover')), ['3px', 'dashed']);
+    assert.equal(await highlightsLayer(page).evaluate((element) => element.getAnimations().length), 0);
     await page.locator('#first').click();
     await highlighted(page);
+    assert.equal(await highlightsLayer(page).evaluate((element) => element.getAnimations().length), 0);
     await input.waitFor();
     assert.match(await input.inputValue(), /first/);
 
@@ -274,7 +458,7 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await drag(resize.x + 5, resize.y + 5, -44, -36);
     const resized = await panel.boundingBox();
     assert.ok(resized.width < moved.width - 20);
-    await root.getByRole('button', { name: '收起面板', exact: true }).click();
+    await collapse.click();
     await page.setViewportSize({width: 520, height: 520});
     await expand.click();
     const clamped = await panel.boundingBox();
@@ -298,9 +482,14 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await input.fill('//*[@id="target"]');
     await execute.click();
     await highlighted(page);
-    await expand.click();
+    await input.waitFor();
     await root.getByText('严格 CSP 测试节点', { exact: true }).waitFor();
   });
+
+  async function staysCollapsed(timeout = 400) {
+    await expand.waitFor();
+    await assert.rejects(input.waitFor({state: 'visible', timeout}), {name: 'TimeoutError'});
+  }
 
   async function drag(x, y, dx, dy) {
     await page.mouse.move(x, y);
