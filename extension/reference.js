@@ -86,8 +86,12 @@ function createHelp() {
   pickingHelp.append(
     "「拾取元素」生成单个节点的路径。「拾取多个」可连续选择同一框架中的节点，按 ",
     shortcut("Esc"),
-    " 完成。「拾取相似」以选中的元素为样本，查询相似节点。拾取开启时也可按 ",
-    shortcut("Esc"), " 退出。",
+    " 完成。",
+  );
+  const similarHelp = element("p");
+  similarHelp.append(
+    "「拾取相似」依次点击同一网页或 iframe 内的两个不同元素。面板显示两条样本 XPath，并查询提取出的表达式。若两个样本结构无法对齐，重新选择第二个样本即可。按 ",
+    shortcut("Esc"), " 取消拾取。",
   );
   const iframeExample = element("pre");
   iframeExample.append(element("code", { textContent: "//iframe[@id='orders']\n//button[@data-action='edit']" }));
@@ -99,6 +103,7 @@ function createHelp() {
     }),
     element("h3", { textContent: "在网页中拾取" }),
     pickingHelp,
+    similarHelp,
     element("h3", { textContent: "查询 iframe" }),
     element("p", {
       textContent: "单行 XPath 在可访问的页面框架中查询。定位单层 iframe 内的节点，可在第一行写 iframe 的 XPath，第二行写框架内的 XPath。",

@@ -328,7 +328,10 @@
     current.focusTicket++;
     current.commonAncestor = undefined;
     current.suggestions = [];
+    current.samplePaths = [];
+    current.sampleWarning = "";
     setMatches(current, []);
+    renderPicker(current);
   }
 
   async function runXPath(current, expression = current.refs.input.value) {
@@ -342,7 +345,6 @@
     const queryId = ++nextQueryId;
     current.awaitingFlash = {queryId, operation};
     current.mode = undefined;
-    renderPicker(current);
     current.refs.input.value = xpath;
     current.executedXPath = xpath;
     resetMatches(current);
@@ -370,7 +372,6 @@
   async function clear(current) {
     const operation = ++current.operation;
     current.mode = undefined;
-    renderPicker(current);
     resetMatches(current);
     const response = await send("clear");
     if (view !== current || operation !== current.operation) return;
@@ -379,17 +380,26 @@
   }
 
   function renderPicker(current) {
-    const {picker, pickerMode, pickedCount} = current.refs;
+    const {picker, pickerMode, pickedCount, samplePaths, sampleList, queryControls} = current.refs;
+    const similar = current.mode === "similar";
+    const warning = similar && current.sampleWarning;
     picker.hidden = !current.mode;
+    picker.dataset.mode = current.mode || "";
     pickerMode.textContent = MODES[current.mode] || "";
-    pickedCount.textContent = `已选 ${current.matches.length} 个`;
+    pickedCount.dataset.level = warning ? "warning" : "";
+    pickedCount.textContent = similar
+      ? warning || (current.samplePaths.length ? "请选择第二个样本" : "请选择第一个样本")
+      : `已选 ${current.matches.length} 个`;
+    const destination = similar ? picker : queryControls;
+    if (samplePaths.parentNode !== destination) destination.append(samplePaths);
+    samplePaths.hidden = current.samplePaths.length === 0;
+    sampleList.replaceChildren(...current.samplePaths.map((xpath) => element("li", {}, element("code", {}, xpath))));
   }
 
   async function startPicker(current, mode) {
     const operation = ++current.operation;
     current.mode = mode;
     resetMatches(current);
-    renderPicker(current);
     collapse(current, true);
     const response = await send("picker-start", {mode});
     if (view !== current || operation !== current.operation || current.mode !== mode) return;
@@ -403,13 +413,17 @@
     }
   }
 
-  function endPicker(current) {
+  function endPicker(current, {keepSamples = false, warning} = {}) {
     if (!current.mode) return;
     ++current.operation;
     current.mode = undefined;
+    if (!keepSamples) current.samplePaths = [];
+    current.sampleWarning = "";
     renderPicker(current);
     collapse(current, false);
-    setStatus(current, current.matches.length ? `已选择 ${current.matches.length} 个节点。` : "已结束拾取。");
+    const summary = keepSamples ? `匹配 ${current.matches.length} 条。`
+      : current.matches.length ? `已选择 ${current.matches.length} 个节点。` : "已结束拾取。";
+    setStatus(current, warning || summary, warning ? "warning" : "info");
   }
 
   function stopPicker(current) {
@@ -420,20 +434,28 @@
 
   function receivePicked(current, result) {
     if (result.mode !== current.mode) return;
+    const similar = result.mode === "similar";
+    if (similar) {
+      if (Array.isArray(result.samplePaths)) current.samplePaths = result.samplePaths;
+      current.sampleWarning = result.warning || "";
+      if (!result.done) {
+        renderPicker(current);
+        return;
+      }
+    }
     current.executedXPath = result.xpath;
     current.refs.input.value = result.xpath;
     if (result.xpath) save({xpathQuery: result.xpath});
     current.commonAncestor = result.commonAncestor;
     current.suggestions = result.candidates || [];
     setMatches(current, result.matches || []);
-    renderPicker(current);
     if (result.done) {
-      endPicker(current);
+      endPicker(current, {keepSamples: similar});
       if (current.matches.length) void selectResult(current, 0, false);
       if (result.mode === "single" && current.matches[0]?.frameId === 0) {
         void copy(current, result.xpath, "XPath");
       }
-    }
+    } else renderPicker(current);
   }
 
   async function copy(current, value, label, options = {}) {
@@ -617,7 +639,7 @@
     });
     refs.run = button("执行并高亮", () => runXPath(current), "执行并高亮", "primary");
     refs.run.append(element("kbd", {}, "Ctrl / ⌘ + Enter"));
-    const queryControls = region("section", "查询 XPath", "section query",
+    refs.queryControls = region("section", "查询 XPath", "section query",
       element("label", {htmlFor: refs.input.id}, "XPath 表达式"),
       element("div", {className: "input-box"}, refs.input,
         button("复制", () => copy(current, refs.input.value, " XPath"), "复制 XPath", "input-copy")),
@@ -663,7 +685,7 @@
     refs.resize = element("span", {className: "resize", title: "拖动以调整面板大小"});
     refs.resize.setAttribute("aria-hidden", "true");
     const footer = element("footer", {className: "footer"}, refs.recheck, refs.ai, refs.resize);
-    const queryPanel = element("div", {id: "query-section"}, queryControls, refs.statusSlot, results, analysis);
+    const queryPanel = element("div", {id: "query-section"}, refs.queryControls, refs.statusSlot, results, analysis);
     const {examples, help, about} = createReferenceSections({copy: (value, label) => copyReference(current, value, label)});
     const tabs = buildTabs(current, [["查询", queryPanel], ["XPath 参考", examples], ["使用方法", help], ["关于作者", about]]);
     refs.referenceStatus = element("div", {className: "status"});
@@ -687,11 +709,15 @@
     refs.pickerMode = element("strong");
     refs.pickedCount = element("span");
     refs.pickedCount.setAttribute("role", "status");
+    refs.sampleList = element("ol", {className: "sample-list"});
+    refs.samplePaths = region("section", "样本 XPath", "sample-paths",
+      element("h4", {}, "样本 XPath"), refs.sampleList);
     const stop = button("结束拾取", () => stopPicker(current));
     stop.append(element("kbd", {}, "Esc"));
     refs.picker = region("aside", "拾取状态", "picker",
-      element("span", {className: "brand"}, "⌖"),
-      element("div", {className: "picker-text"}, refs.pickerMode, refs.pickedCount), stop);
+      element("div", {className: "picker-controls"},
+        element("span", {className: "brand"}, "⌖"),
+        element("div", {className: "picker-text"}, refs.pickerMode, refs.pickedCount), stop));
     current.shadow.append(refs.panel, refs.ball, refs.picker);
     current.shadow.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || refs.shortcuts.hidden) return;
@@ -699,7 +725,6 @@
       showShortcuts(current, false);
     });
     installLayoutControls(current);
-    renderPicker(current);
     resetMatches(current);
     collapse(current, current.layout.collapsed);
   }
@@ -764,7 +789,7 @@
       return false;
     }
     if (view && message.type === "xpath:picked") receivePicked(view, message);
-    if (view && message.type === "xpath:picker-ended") endPicker(view);
+    if (view && message.type === "xpath:picker-ended") endPicker(view, {warning: message.warning});
     return false;
   });
 })();

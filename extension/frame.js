@@ -112,8 +112,7 @@
     return !pageSnapshot.duplicateIds.has(id);
   }
 
-  function nodePosition(element, parent, selector) {
-    if (!parent) return '';
+  function siblingGroup(parent, selector) {
     let siblingGroups = pageSnapshot.siblings.get(parent);
     if (!siblingGroups) {
       siblingGroups = new Map();
@@ -128,7 +127,12 @@
       }
       pageSnapshot.siblings.set(parent, siblingGroups);
     }
-    const group = siblingGroups.get(selector);
+    return siblingGroups.get(selector);
+  }
+
+  function nodePosition(element, parent, selector) {
+    if (!parent) return '';
+    const group = siblingGroup(parent, selector);
     return group.size > 1 ? `[${group.get(element)}]` : '';
   }
 
@@ -229,7 +233,8 @@
   function drawHighlights() {
     if (drawRequest) cancelAnimationFrame(drawRequest);
     drawRequest = 0;
-    if (!elements.size && !hoverElement) {
+    const sample = picker?.sample?.node;
+    if (!elements.size && !hoverElement && !sample?.isConnected) {
       overlay?.remove();
       return;
     }
@@ -244,6 +249,7 @@
     if (!overlay.isConnected) document.documentElement.append(overlay);
     const outlines = document.createDocumentFragment();
     const visibleElements = new Set(elements.values());
+    if (sample?.isConnected) visibleElements.add(sample);
     if (hoverElement) visibleElements.add(hoverElement);
     for (const element of visibleElements) {
       if (!element?.isConnected) continue;
@@ -261,7 +267,7 @@
   }
 
   function scheduleHighlights() {
-    if (!drawRequest && (elements.size || hoverElement)) drawRequest = requestAnimationFrame(drawHighlights);
+    if (!drawRequest && (elements.size || hoverElement || picker?.sample)) drawRequest = requestAnimationFrame(drawHighlights);
   }
 
   async function flashHighlights() {
@@ -335,22 +341,73 @@
     return [...new Set([...candidates.filter(candidate => sameNodeSet(candidate, nodes)), union])];
   }
 
-  function similarXPath(sample) {
-    if (!sample.parentElement) return xpathFor(sample);
-    const selector = `${xpathFor(sample.parentElement)}/${tagTest(sample)}`;
-    const classCandidates = Array.from(sample.classList, value => `${selector}[${classPredicate(value)}]`);
-    const role = sample.getAttribute('role');
-    if (role) classCandidates.push(`${selector}[@role=${literal(role)}]`);
-    const matching = classCandidates.map(xpath => ({xpath, count: matchingNodes(xpath).length}));
-    const best = matching.filter(candidate => candidate.count > 1).sort((first, second) => first.count - second.count)[0];
-    return best?.xpath ?? selector;
+  function pathBelow(node, ancestor) {
+    const path = [];
+    for (let element = node; element !== ancestor; element = element.parentElement) path.push(element);
+    return path.reverse();
+  }
+
+  function commonAttributePredicates(first, second, names) {
+    const predicates = [];
+    for (const name of names) {
+      const value = first.getAttribute(name);
+      if (value && value === second.getAttribute(name)) predicates.push(`@${name}=${literal(value)}`);
+    }
+    return predicates;
+  }
+
+  function similarStep(first, second) {
+    const selector = tagTest(first);
+    const firstGroup = siblingGroup(first.parentElement, selector);
+    const secondGroup = siblingGroup(second.parentElement, selector);
+    const position = firstGroup.get(first);
+    // Evaluate the shared position among same-tag siblings before applying other filters.
+    const index = position === secondGroup.get(second) && (firstGroup.size > 1 || secondGroup.size > 1) ? `[${position}]` : '';
+    const stable = commonAttributePredicates(first, second, ['data-action', 'data-testid']);
+    const sharedClasses = Array.from(first.classList).filter(value => second.classList.contains(value)).sort();
+    const traits = [...commonAttributePredicates(first, second, ['role']), ...sharedClasses.map(classPredicate)];
+    const structure = `/${selector}${index}`;
+    return {structure, stable, traits};
+  }
+
+  function similarResult(first, second) {
+    if (first.contains(second) || second.contains(first)) return null;
+    const ancestor = sharedAncestor([first, second]);
+    if (!ancestor) return null;
+    const left = pathBelow(first, ancestor);
+    const right = pathBelow(second, ancestor);
+    if (left.length !== right.length || left.some((element, index) => tagTest(element) !== tagTest(right[index]))) return null;
+
+    const steps = left.map((element, index) => similarStep(element, right[index]));
+    const prefix = xpathFor(ancestor);
+    const build = (predicatesFor) => prefix + steps.map(step => {
+      const predicates = predicatesFor(step);
+      return step.structure + (predicates.length ? `[${predicates.join(' and ')}]` : '');
+    }).join('');
+    const candidates = new Set([
+      build(step => step.stable.length ? step.stable : step.traits),
+      build(step => step.traits),
+      build(() => []),
+    ]);
+    for (const xpath of candidates) {
+      let nodes;
+      try {
+        nodes = matchingNodes(xpath);
+      } catch {
+        continue;
+      }
+      if (nodes.includes(first) && nodes.includes(second)) {
+        return {xpath, matches: replaceMatches(nodes), commonAncestor: describeNode(ancestor, 900)};
+      }
+    }
+    return null;
   }
 
   function setHover(element) {
     if (hoverElement === element) return;
     hoverElement = element;
     scheduleHighlights();
-    if (!elements.size && !hoverElement) drawHighlights();
+    if (!elements.size && !hoverElement && !picker?.sample) drawHighlights();
   }
 
   function targetFrom(event) {
@@ -359,9 +416,15 @@
   }
 
   function stopPicking() {
+    const hadSample = Boolean(picker?.sample);
     picker?.events.abort();
     picker = null;
-    setHover(null);
+    if (hadSample) {
+      hoverElement = null;
+      drawHighlights();
+    } else {
+      setHover(null);
+    }
   }
 
   function forwardPick(data) {
@@ -370,13 +433,50 @@
     });
   }
 
+  function selectSimilar(node, current) {
+    const {id, sample} = current;
+    const message = {type: 'xpath:frame-picked', id, matches: [], done: false};
+    if (!sample?.node.isConnected) {
+      const path = xpathFor(node);
+      current.sample = {node, path};
+      setHover(null);
+      drawHighlights();
+      forwardPick({...message, samplePaths: [path]});
+      return;
+    }
+    if (node === sample.node) {
+      forwardPick({...message, warning: '请选择一个不同的元素作为第二个样本。'});
+      return;
+    }
+
+    const {result, samplePaths} = withPageNodes(() => ({
+      samplePaths: [sample.path, xpathFor(node)],
+      result: similarResult(sample.node, node),
+    }));
+    if (!result) {
+      setHover(null);
+      drawHighlights();
+      forwardPick({...message, samplePaths, warning: '两个样本的结构无法对齐，请重新选择第二个样本。'});
+      return;
+    }
+    stopPicking();
+    forwardPick({...message, ...result, samplePaths, done: true});
+  }
+
   function selectFromPicker(event) {
     if (event.button !== 0) return;
     const node = targetFrom(event);
     if (!node) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if (!picker.selectable) return;
+    if (!picker.selectable) {
+      if (picker.mode === 'similar') forwardPick({type: 'xpath:frame-picker-wrong-document', id: picker.id});
+      return;
+    }
+    if (picker.mode === 'similar') {
+      selectSimilar(node, picker);
+      return;
+    }
     const {id, mode, selected} = picker;
     if (mode === 'multi') {
       if (selected.has(node)) selected.delete(node);
@@ -397,10 +497,7 @@
     }
 
     stopPicking();
-    const result = withPageNodes(() => {
-      const xpath = mode === 'similar' ? similarXPath(node) : xpathFor(node);
-      return {xpath, matches: replaceMatches(mode === 'similar' ? matchingNodes(xpath) : [node])};
-    });
+    const result = withPageNodes(() => ({xpath: xpathFor(node), matches: replaceMatches([node])}));
     drawHighlights();
     forwardPick({type: 'xpath:frame-picked', id, ...result, done: true});
   }
@@ -412,7 +509,7 @@
     const options = {capture: true, signal: events.signal};
     window.addEventListener('pointermove', event => {
       const target = targetFrom(event);
-      if (picker.selectable) setHover(picker.selected.has(target) ? null : target);
+      if (picker.selectable) setHover(picker.selected.has(target) || picker.sample?.node === target ? null : target);
     }, options);
     window.addEventListener('pointerout', event => {
       if (!event.relatedTarget) setHover(null);
@@ -479,6 +576,7 @@
         if (picker) {
           picker.selectable = false;
           picker.selected.clear();
+          picker.sample = undefined;
           setHover(null);
           replaceMatches([]);
           drawHighlights();

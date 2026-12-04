@@ -2,7 +2,7 @@ const tabOperations = new Map();
 const panelCommands = new Set([
   'xpath:query', 'xpath:focus', 'xpath:clear', 'xpath:picker-start', 'xpath:picker-stop',
 ]);
-const pickerCommands = new Set(['xpath:frame-picked', 'xpath:frame-picker-ended']);
+const pickerCommands = new Set(['xpath:frame-picked', 'xpath:frame-picker-ended', 'xpath:frame-picker-wrong-document']);
 
 function queueTabOperation(tabId, task) {
   const pending = tabOperations.get(tabId) || Promise.resolve();
@@ -199,19 +199,36 @@ async function forwardPicker(tabId, message, sender) {
   }
 
   const frame = frames.find(item => item.frameId === sender.frameId && (!sender.documentId || item.documentId === sender.documentId));
-  if (!frame || (session.frameId !== undefined && session.frameId !== frame.frameId)) return {ok: false};
+  if (!frame) return {ok: false};
+  const outsideSampleDocument = session.frameId !== undefined && (
+    session.frameId !== frame.frameId || (session.documentId && session.documentId !== frame.documentId)
+  );
+  if (outsideSampleDocument || message.type === 'xpath:frame-picker-wrong-document') {
+    if (session.mode === 'similar' && outsideSampleDocument) {
+      return sendFrame(tabId, top, {
+        type: 'xpath:picked', mode: 'similar', done: false,
+        warning: '请在第一个样本所在的文档中选择第二个样本。',
+      });
+    }
+    return {ok: false};
+  }
   const prefix = frame.parentFrameId === 0 ? await iframePath(tabId, frames, frame) : '';
-  if (session.mode === 'multi' && session.frameId === undefined) {
-    await chrome.storage.session.set({[key]: {...session, frameId: frame.frameId}});
+  const pathInTab = xpath => prefix && xpath ? `${prefix}\n${xpath}` : xpath;
+  if ((session.mode === 'multi' || session.mode === 'similar') && session.frameId === undefined) {
+    const locked = {...session, frameId: frame.frameId};
+    if (session.mode === 'similar' && frame.documentId) locked.documentId = frame.documentId;
+    await chrome.storage.session.set({[key]: locked});
     await broadcastFrames(tabId, frames.filter(item => item !== frame), {type: 'xpath:frame-picker-lock'});
   }
   if (message.done) await stopPicker(tabId, frames);
   return sendFrame(tabId, top, {
     type: 'xpath:picked',
     mode: session.mode,
-    xpath: prefix && message.xpath ? `${prefix}\n${message.xpath}` : message.xpath,
-    matches: identifyMatches(message.matches, frame, prefix),
-    candidates: message.candidates?.map(xpath => prefix ? `${prefix}\n${xpath}` : xpath),
+    xpath: pathInTab(message.xpath),
+    matches: identifyMatches(message.matches ?? [], frame, prefix),
+    candidates: message.candidates?.map(pathInTab),
+    samplePaths: message.samplePaths?.map(pathInTab),
+    warning: message.warning,
     commonAncestor: addFramePath(message.commonAncestor, prefix),
     done: Boolean(message.done),
   });
@@ -247,6 +264,18 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void chrome.storage.session.remove(pickerKey(tabId));
 });
 
-chrome.webNavigation.onCommitted.addListener(({tabId, frameId}) => {
-  if (frameId === 0) void chrome.storage.session.remove(pickerKey(tabId));
+chrome.webNavigation.onCommitted.addListener(({tabId, frameId, documentId}) => {
+  const key = pickerKey(tabId);
+  if (frameId === 0) {
+    void chrome.storage.session.remove(key);
+    return;
+  }
+  void queueTabOperation(tabId, async () => {
+    const {[key]: session} = await chrome.storage.session.get(key);
+    if (session?.mode !== 'similar' || session.frameId !== frameId || !session.documentId || session.documentId === documentId) return;
+    const frames = await availableFrames(tabId);
+    await stopPicker(tabId, frames);
+    const top = frames.find(frame => frame.frameId === 0);
+    if (top) await sendFrame(tabId, top, {type: 'xpath:picker-ended', warning: '样本文档已刷新，请重新开始拾取。'});
+  }).catch(() => {});
 });

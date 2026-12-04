@@ -107,9 +107,30 @@ async function finishFlash(layer) {
   return result.finishedAt;
 }
 
+function similarOrders(attribute) {
+  const articles = ['first', 'second', 'third', 'archive'].map((name) => {
+    const value = name === 'archive' ? 'archive-order' : 'review-order';
+    return `<article>
+      <button id="similar-${name}" class="similar-action" ${attribute}="${value}">主按钮 ${name}</button>
+      <button id="similar-${name}-sibling" class="similar-action" ${attribute}="${value}">同属性兄弟按钮 ${name}</button>
+    </article>`;
+  });
+  return `<section id="similar-orders">${articles.join('')}
+    <aside><span><button id="similar-mismatch" ${attribute}="review-order">不同层级按钮</button></span></aside>
+  </section>`;
+}
+
+async function matchedIds(pageOrFrame, xpath) {
+  return pageOrFrame.locator('body').evaluate((body, expression) => {
+    const doc = body.ownerDocument;
+    const result = doc.evaluate(expression, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+    return Array.from({length: result.snapshotLength}, (_, index) => result.snapshotItem(index).id);
+  }, xpath);
+}
+
 test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async (t) => {
   const child = await serve(`<!doctype html><meta charset="utf-8"><title>子页面</title>
-    <main><button id="child" class="target">子框架</button></main>`);
+    <main><button id="child" class="target">子框架</button></main>${similarOrders('data-testid')}`);
   t.after(() => child.server.close());
   const parent = await serve(`<!doctype html><meta charset="utf-8"><title>XPath 测试页</title>
     <style>body{margin:30px}button{margin:4px}iframe{display:block;width:420px;height:150px}</style>
@@ -117,7 +138,7 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
       <button id="first" class="target">待处理</button>
       <button id="second" class="target">处理中</button>
       <button id="resolved">已完成</button>
-    </main><iframe id="child-frame" src="${child.url}"></iframe>`);
+    </main><iframe id="child-frame" src="${child.url}"></iframe>${similarOrders('data-action')}`);
   t.after(() => parent.server.close());
 
   const profile = await mkdtemp(path.join(os.tmpdir(), 'xpath-edge-test-'));
@@ -353,7 +374,113 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await clear.click();
   });
 
-  await testStep('三种拾取和子框架回传', async () => {
+  const similar = root.getByRole('button', {name: '拾取相似', exact: true});
+  const picker = root.locator('[aria-label="拾取状态"]');
+  const pickerSamples = picker.locator('[aria-label="样本 XPath"] code');
+  const resultSamples = panel.locator('[aria-label="样本 XPath"] code');
+  const firstSample = page.locator('#similar-first');
+  const expectedSimilarIds = ['similar-first', 'similar-second', 'similar-third'];
+
+  await testStep('双样本拾取等待第二次点击，拒绝不同结构后可以直接重新选择', async () => {
+    await similar.click();
+    await picker.getByText('请选择第一个样本', {exact: true}).waitFor();
+    await firstSample.hover();
+    await highlighted(page, 'hover');
+    await firstSample.click();
+    await pickerSamples.first().waitFor();
+    assert.equal(await pickerSamples.count(), 1);
+    assert.match(await pickerSamples.first().textContent(), /similar-first/);
+    await picker.getByText('请选择第二个样本', {exact: true}).waitFor();
+    await input.waitFor({state: 'hidden'});
+
+    await firstSample.click();
+    await picker.getByText('请选择一个不同的元素作为第二个样本。', {exact: true}).waitFor();
+    assert.equal(await pickerSamples.count(), 1);
+
+    await page.locator('#similar-mismatch').click();
+    await picker.getByText('两个样本的结构无法对齐，请重新选择第二个样本。', {exact: true}).waitFor();
+    const rejectedSamples = await pickerSamples.allTextContents();
+    assert.equal(rejectedSamples.length, 2);
+    assert.match(rejectedSamples[0], /similar-first/);
+    assert.match(rejectedSamples[1], /similar-mismatch/);
+    await page.waitForFunction(() => {
+      const sample = document.getElementById('similar-first').getBoundingClientRect();
+      const overlay = document.getElementById('xpath-assistant-highlights')?.shadowRoot;
+      return [...(overlay?.querySelectorAll('[data-highlight]:not([data-highlight="hover"])') || [])].some(element => {
+        const outline = element.getBoundingClientRect();
+        return Math.abs(outline.x - sample.x) < 1 && Math.abs(outline.y - sample.y) < 1;
+      });
+    });
+
+    await page.locator('#similar-second').click();
+    await input.waitFor();
+    await picker.waitFor({state: 'hidden'});
+    await resultSamples.nth(1).waitFor();
+    const acceptedSamples = await resultSamples.allTextContents();
+    assert.equal(acceptedSamples.length, 2);
+    assert.match(acceptedSamples[0], /similar-first/);
+    assert.match(acceptedSamples[1], /similar-second/);
+    const xpath = await input.inputValue();
+    assert.match(xpath, /@data-action/);
+    assert.deepEqual(await matchedIds(page, xpath), expectedSimilarIds);
+    assert.equal(await root.locator('#match-position').textContent(), '1/3');
+    await highlighted(page);
+  });
+
+  await testStep('Esc 清除尚未完成的相似样本和高亮', async () => {
+    await similar.click();
+    await firstSample.hover();
+    await highlighted(page, 'hover');
+    await firstSample.click();
+    await pickerSamples.first().waitFor();
+    await page.keyboard.press('Escape');
+    await picker.waitFor({state: 'hidden'});
+    await input.waitFor();
+    await resultSamples.first().waitFor({state: 'hidden'});
+    await highlightsLayer(page).waitFor({state: 'detached'});
+
+    await similar.click();
+    await picker.getByText('请选择第一个样本', {exact: true}).waitFor();
+    assert.equal(await pickerSamples.count(), 0);
+    await firstSample.hover();
+    await highlighted(page, 'hover');
+    await page.keyboard.press('Escape');
+    await input.waitFor();
+  });
+
+  await testStep('单层跨来源 iframe 的双样本和结果沿用两行 XPath', async () => {
+    await similar.click();
+    await frame.locator('#similar-first').hover();
+    await highlighted(frame, 'hover');
+    await frame.locator('#similar-first').click();
+    await pickerSamples.first().waitFor();
+    const childSampleXPath = await pickerSamples.first().textContent();
+    assert.match(childSampleXPath, /child-frame[^\n]*\n[^\n]*similar-first/);
+    assert.equal(childSampleXPath.split('\n').length, 2);
+    await firstSample.click();
+    await picker.getByText('请在第一个样本所在的文档中选择第二个样本。', {exact: true}).waitFor();
+    assert.deepEqual(await pickerSamples.allTextContents(), [childSampleXPath]);
+    await frame.locator('#similar-second').click();
+    await input.waitFor();
+    await resultSamples.nth(1).waitFor();
+    const samples = await resultSamples.allTextContents();
+    assert.equal(samples.length, 2);
+    for (const [index, id] of expectedSimilarIds.slice(0, 2).entries()) {
+      assert.equal(samples[index].split('\n').length, 2);
+      assert.match(samples[index], /child-frame[^\n]*\n/);
+      assert.ok(samples[index].includes(id));
+    }
+    const xpath = await input.inputValue();
+    const lines = xpath.split('\n');
+    assert.equal(lines.length, 2);
+    assert.match(lines[0], /child-frame/);
+    assert.match(lines[1], /@data-testid/);
+    assert.deepEqual(await matchedIds(frame, lines[1]), expectedSimilarIds);
+    assert.equal(await root.locator('#match-position').textContent(), '1/3');
+    await highlighted(frame);
+  });
+
+  await testStep('单点、多点拾取和子框架回传', async () => {
     await root.getByRole('button', { name: '拾取元素', exact: true }).click();
     await page.locator('#first').hover();
     assert.deepEqual(await outlineStyle(await highlighted(page, 'hover')), ['3px', 'dashed']);
@@ -372,13 +499,6 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await page.keyboard.press('Escape');
     await input.waitFor();
     await root.getByText(/2\s*条|1\s*\/\s*2/).first().waitFor();
-
-    await root.getByRole('button', { name: '拾取相似', exact: true }).click();
-    await page.locator('#first').hover();
-    await highlighted(page, 'hover');
-    await page.locator('#first').click();
-    await input.waitFor();
-    await root.getByText('处理中', { exact: true }).first().waitFor();
 
     await root.getByRole('button', { name: '拾取元素', exact: true }).click();
     await frame.locator('#child').hover();
