@@ -128,6 +128,14 @@
     if (!collapsed && current.activeTab === 0) keepTreeSelectionVisible(current);
   }
 
+  function expandWithQueryFocus(current) {
+    const focused = document.activeElement;
+    const restoreFocus = current.collapsed && current.activeTab === 0 && document.hasFocus()
+      && (focused === document.body || focused === document.documentElement) && !focused?.isContentEditable;
+    collapse(current, false);
+    if (restoreFocus) current.refs.input.focus({preventScroll: true});
+  }
+
   function enableDrag(handle, start, move, finish, accept = () => true) {
     let pointer;
     handle.addEventListener("pointerdown", (event) => {
@@ -358,7 +366,7 @@
     setMatches(current, matches);
     if (!response?.ok) {
       setStatus(current, response?.error || "无法执行 XPath。", "error");
-      collapse(current, false);
+      expandWithQueryFocus(current);
       return;
     }
     const summary = failureCount
@@ -366,7 +374,7 @@
       : `匹配 ${matches.length} 条。`;
     setStatus(current, summary, failureCount ? "warning" : "info");
     if (matches.length) void selectResult(current, 0, false);
-    else collapse(current, false);
+    else expandWithQueryFocus(current);
   }
 
   async function clear(current) {
@@ -406,7 +414,7 @@
     if (!response?.ok) {
       current.mode = undefined;
       renderPicker(current);
-      collapse(current, false);
+      expandWithQueryFocus(current);
       setStatus(current, response?.error || "无法开始拾取。", "error");
     } else if (response.failures?.length) {
       setStatus(current, `${response.failures.length} 个框架无法拾取。`, "warning");
@@ -420,7 +428,7 @@
     if (!keepSamples) current.samplePaths = [];
     current.sampleWarning = "";
     renderPicker(current);
-    collapse(current, false);
+    expandWithQueryFocus(current);
     const summary = keepSamples ? `匹配 ${current.matches.length} 条。`
       : current.matches.length ? `已选择 ${current.matches.length} 个节点。` : "已结束拾取。";
     setStatus(current, warning || summary, warning ? "warning" : "info");
@@ -623,7 +631,7 @@
       element("dl", {},
         element("dt", {}, "执行并高亮"),
         element("dd", {}, element("kbd", {}, "Ctrl"), " / ", element("kbd", {}, "⌘"),
-          " + ", element("kbd", {}, "Enter"), " 输入框获得焦点时"),
+          " + ", element("kbd", {}, "Enter"), " 查询面板内"),
         element("dt", {}, "拾取样本"),
         element("dd", {}, element("kbd", {}, "Ctrl"), " + 点击"),
         element("dt", {}, "结束或取消拾取"),
@@ -632,14 +640,8 @@
     refs.shortcuts.hidden = true;
     refs.input = element("textarea", {id: "xpath-entry", value: query, spellcheck: false, rows: 2});
     refs.input.addEventListener("input", () => setStatus(current, ""));
-    refs.input.addEventListener("keydown", (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.isComposing) {
-        event.preventDefault();
-        event.stopPropagation();
-        void runXPath(current);
-      }
-    });
     refs.run = button("执行并高亮", () => runXPath(current), "执行并高亮", "primary");
+    refs.run.setAttribute("aria-keyshortcuts", "Control+Enter Meta+Enter");
     refs.run.append(element("kbd", {}, "Ctrl / ⌘ + Enter"));
     refs.queryControls = region("section", "查询 XPath", "section query",
       element("label", {htmlFor: refs.input.id}, "XPath 表达式"),
@@ -739,6 +741,9 @@
       chrome.storage.local.get(["xpathQuery", "panelLayout"]).catch(() => ({})),
       import(chrome.runtime.getURL("reference.js")),
     ]);
+    if (!document.documentElement && document.readyState === "loading") {
+      await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, {once: true}));
+    }
     const host = element("div", {id: "xpath-assistant-root"});
     host[Symbol.for("xpath-assistant-panel-host")] = true;
     const shadow = host.attachShadow({mode: "open"});
@@ -772,6 +777,16 @@
     void send("clear");
   }
 
+  window.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.isComposing || event.repeat) return;
+    const current = view;
+    if (!current || current.collapsed || current.mode || current.activeTab !== 0) return;
+    if (!event.composedPath().includes(current.refs.panel)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    void runXPath(current);
+  }, {capture: true});
+
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message.type === "xpath:toggle") {
       toolbarQueue = toolbarQueue.catch(() => {}).then(() => view ? closePanel() : openPanel());
@@ -785,7 +800,7 @@
       if (pending && pending.queryId === message.queryId && pending.operation === current.operation) {
         setTimeout(() => {
           if (view === current && current.awaitingFlash === pending && current.operation === pending.operation) {
-            collapse(current, false);
+            expandWithQueryFocus(current);
           }
         }, AUTO_EXPAND_DELAY_MS);
       }

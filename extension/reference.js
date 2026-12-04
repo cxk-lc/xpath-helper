@@ -79,7 +79,7 @@ function createHelp() {
   const shortcut = (textContent) => element("kbd", { textContent });
   const runHelp = element("p");
   runHelp.append(
-    "在要检查的网页点击工具栏上的扩展图标。输入 XPath 后选择「执行并高亮」，也可以在输入框按 ",
+    "在要检查的网页点击工具栏上的扩展图标。输入 XPath 后选择「执行并高亮」，也可以在查询面板内按 ",
     shortcut("Ctrl"), " + ", shortcut("Enter"), " 或 ", shortcut("⌘"), " + ", shortcut("Enter"), "。",
   );
   const pickerControls = element("p");

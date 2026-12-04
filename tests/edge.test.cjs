@@ -139,7 +139,19 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
       <button id="first" class="target">待处理</button>
       <button id="second" class="target">处理中</button>
       <button id="resolved">已完成</button>
-    </main><iframe id="child-frame" src="${child.url}"></iframe>${similarOrders('data-action')}`);
+    </main><iframe id="child-frame" src="${child.url}"></iframe>${similarOrders('data-action')}
+    <form id="site-shortcut-form">
+      <label for="site-shortcut-field">网页表单</label><input id="site-shortcut-field">
+      <button type="submit">提交网页表单</button>
+    </form>
+    <script>
+      window.addEventListener('keydown', (event) => {
+        const form = document.getElementById('site-shortcut-form');
+        if (!form.dataset.shortcutFixture || event.key !== 'Enter' || !event.metaKey) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true);
+    </script>`);
   t.after(() => parent.server.close());
 
   const profile = await mkdtemp(path.join(os.tmpdir(), 'xpath-edge-test-'));
@@ -186,6 +198,79 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await root.waitFor({ state: 'detached' });
     await toggle(worker);
     await input.waitFor();
+  });
+
+  await testStep('查询面板快捷键绕过宿主捕获，自动展开按实际焦点恢复', async () => {
+    const form = page.locator('#site-shortcut-form');
+    const field = page.locator('#site-shortcut-field');
+    await form.evaluate((element) => {
+      element.dataset.shortcutFixture = 'active';
+      const controller = new AbortController();
+      window.xpathTestShortcutListeners = controller;
+      function record(name) {
+        element.dataset[name] = String(Number(element.dataset[name] || 0) + 1);
+      }
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || (!event.ctrlKey && !event.metaKey)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (element.contains(event.target)) element.requestSubmit();
+        else record('otherShortcuts');
+      }, {capture: true, signal: controller.signal});
+      element.addEventListener('submit', (event) => {
+        event.preventDefault();
+        record('submissions');
+      }, {signal: controller.signal});
+    });
+
+    try {
+      const layer = highlightsLayer(page);
+      await input.fill('//*[@id="first"]');
+      await clear.focus();
+      await page.keyboard.press('Control+Enter');
+      await expand.waitFor({timeout: 2000});
+      await finishFlash(layer);
+      await input.waitFor();
+      await page.waitForFunction(() => {
+        const shadow = document.getElementById('xpath-assistant-root')?.shadowRoot;
+        return shadow?.activeElement?.id === 'xpath-entry';
+      });
+      await root.locator('pre[aria-label="当前节点源码"]').filter({hasText: /<button id="first"/}).waitFor();
+
+      const queryTab = root.getByRole('tab', {name: '查询', exact: true});
+      await input.fill('//*[@id="second"]');
+      await queryTab.focus();
+      await page.keyboard.press('Meta+Enter');
+      await expand.waitFor();
+      await pauseFlash(layer);
+      await field.focus();
+      await finishFlash(layer);
+      await input.waitFor();
+      assert.equal(await field.evaluate((element) => element === document.activeElement), true);
+      const source = root.locator('pre[aria-label="当前节点源码"]');
+      await source.filter({hasText: /<button id="second"/}).waitFor();
+
+      await input.fill('//*[@id="resolved"]');
+      const referenceTab = root.getByRole('tab', {name: 'XPath 参考', exact: true});
+      await referenceTab.click();
+      const search = root.locator('#sample-search');
+      const previousShortcuts = Number(await form.getAttribute('data-other-shortcuts') || 0);
+      await search.press('Control+Enter');
+      assert.equal(Number(await form.getAttribute('data-other-shortcuts')), previousShortcuts + 1);
+      assert.equal(await referenceTab.getAttribute('aria-selected'), 'true');
+      await queryTab.click();
+      await field.press('Control+Enter');
+      assert.equal(await form.getAttribute('data-submissions'), '1');
+      assert.equal(await field.evaluate((element) => element === document.activeElement), true);
+      assert.equal(await input.inputValue(), '//*[@id="resolved"]');
+      await source.filter({hasText: /<button id="second"/}).waitFor();
+    } finally {
+      await form.evaluate((element) => {
+        delete element.dataset.shortcutFixture;
+        window.xpathTestShortcutListeners.abort();
+        delete window.xpathTestShortcutListeners;
+      });
+    }
   });
 
   await testStep('跨来源查询、高亮闪烁、循环跳转、分析和清除', async () => {

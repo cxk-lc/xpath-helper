@@ -4,8 +4,8 @@ project: xpath助手插件
 mode: existing-new-session
 mode_label: 已有项目 · 新会话（仅目录事实）
 branch: main
-head: 4b8239d
-updated_at: 2026-12-04 14:09
+head: bae323a
+updated_at: 2026-12-04 14:47
 ---
 
 # 开发进度交接记录 · xpath助手插件
@@ -31,6 +31,7 @@ updated_at: 2026-12-04 14:09
 - [x] 三种拾取统一通过 Ctrl 左键选择。拾取期间保留网页普通点击，显示与命中框同色的淡色蒙版，结束时自动移除。
 - [x] 根目录 [README](../README.md) 说明安装、查询、拾取和 DOM 分析。配套三张当前界面截图及四段 Edge 实录动画，覆盖查询高亮和三种拾取。
 - [x] README 按模式安排拾取步骤与动图，安装和常见问题改用列表，并检查桌面与窄屏的展开布局。
+- [x] 修复执行并高亮的快捷键。查询面板采用早期捕获监听，并在自动展开时按当前网页焦点恢复 XPath 输入焦点。
 
 ## 2. 变更范围
 
@@ -38,7 +39,7 @@ updated_at: 2026-12-04 14:09
 |---|---|---|
 | 版本基线 | `main`，当前扩展版本 `1.0.0` | 双文档、可加载扩展、自动测试 |
 | 模块分布 | `docs/`、`extension/`、`tests/` | 主面板含参考页签、后台和 frame 引擎 |
-| 测试 | `node --test tests/reference.test.cjs tests/edge.test.cjs` | 3 项通过，Edge 浏览器测试覆盖 15 组操作 |
+| 测试 | `node --test tests/reference.test.cjs tests/edge.test.cjs` | 3 项通过，Edge 浏览器测试覆盖 16 组操作 |
 | 设计输入 | [需求文档](product-design.md)、[开发文档](tech-design.md) | 依据共同明确的验收项进入实现 |
 
 ## 3. 关键决策
@@ -86,6 +87,7 @@ updated_at: 2026-12-04 14:09
 - 2026-12-04 12:36 · HEAD b847039 · 新增图文 README 与查询和拾取演示
 - 2026-12-04 13:56 · HEAD 601f3f6 · 补齐单点和多点拾取的 GIF 演示
 - 2026-12-04 14:09 · HEAD 4b8239d · 调整 README 分节和动图排版
+- 2026-12-04 14:47 · HEAD bae323a · 修复执行并高亮快捷键与自动展开焦点
 
 ## 9. 交接提示
 
