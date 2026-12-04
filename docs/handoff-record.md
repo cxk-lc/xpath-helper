@@ -4,8 +4,8 @@ project: xpath助手插件
 mode: existing-new-session
 mode_label: 已有项目 · 新会话（仅目录事实）
 branch: main
-head: d7bf6cc
-updated_at: 2026-12-04 09:24
+head: 8543896
+updated_at: 2026-12-04 10:00
 ---
 
 # 开发进度交接记录 · xpath助手插件
@@ -28,6 +28,7 @@ updated_at: 2026-12-04 09:24
 - [x] 665284f 将面板的自动展开与查询动画完成接通。
 - [x] 全部命中框的动画结束后等待 500 ms，再按当前面板状态和查询序号决定是否自动展开。
 - [x] 拾取相似改用两个样本并验证候选 XPath 同时命中两者。层级无法对齐时保留两条样本 XPath 和首样本高亮，可直接重选第二个样本。
+- [x] 三种拾取统一通过 Ctrl 左键选择。拾取期间保留网页普通点击，显示与命中框同色的淡色蒙版，结束时自动移除。
 
 ## 2. 变更范围
 
@@ -35,7 +36,7 @@ updated_at: 2026-12-04 09:24
 |---|---|---|
 | 版本基线 | `main`，当前扩展版本 `1.0.0` | 双文档、可加载扩展、自动测试 |
 | 模块分布 | `docs/`、`extension/`、`tests/` | 主面板含参考页签、后台和 frame 引擎 |
-| 测试 | `node --test tests/reference.test.cjs tests/edge.test.cjs` | 3 项通过，Edge 浏览器测试覆盖 14 组操作 |
+| 测试 | `node --test tests/reference.test.cjs tests/edge.test.cjs` | 3 项通过，Edge 浏览器测试覆盖 15 组操作 |
 | 设计输入 | [需求文档](product-design.md)、[开发文档](tech-design.md) | 依据共同明确的验收项进入实现 |
 
 ## 3. 关键决策
@@ -79,6 +80,7 @@ updated_at: 2026-12-04 09:24
 - 2026-12-04 01:21 · HEAD 5f459f9 · 将查询闪烁结束与面板自动展开接通
 - 2026-12-04 01:28 · HEAD 665284f · 自动展开延后 500 ms
 - 2026-12-04 09:24 · HEAD d7bf6cc · 完成双样本拾取相似和失配重选验证
+- 2026-12-04 10:00 · HEAD 8543896 · 三种拾取改用 Ctrl 点击并显示淡色蒙版
 
 ## 9. 交接提示
 

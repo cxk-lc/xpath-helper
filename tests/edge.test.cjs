@@ -7,6 +7,7 @@ const { test } = require('node:test');
 const { chromium } = require(process.env.XPATH_PLAYWRIGHT_MODULE || 'playwright');
 
 const extension = path.resolve(__dirname, '../extension');
+const pickClick = {modifiers: ['Control']};
 
 async function serve(body, headers = {}) {
   const server = http.createServer((request, response) => {
@@ -134,7 +135,7 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
   t.after(() => child.server.close());
   const parent = await serve(`<!doctype html><meta charset="utf-8"><title>XPath 测试页</title>
     <style>body{margin:30px}button{margin:4px}iframe{display:block;width:420px;height:150px}</style>
-    <a href="/next">默认链接</a><main id="orders">
+    <a id="site-link" href="#orders">默认链接</a><main id="orders">
       <button id="first" class="target">待处理</button>
       <button id="second" class="target">处理中</button>
       <button id="resolved">已完成</button>
@@ -376,33 +377,101 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
 
   const similar = root.getByRole('button', {name: '拾取相似', exact: true});
   const picker = root.locator('[aria-label="拾取状态"]');
+  const mask = page.locator('#xpath-assistant-highlights [data-picker-mask]');
+  const hoverOutline = page.locator('#xpath-assistant-highlights [data-highlight="hover"]');
   const pickerSamples = picker.locator('[aria-label="样本 XPath"] code');
   const resultSamples = panel.locator('[aria-label="样本 XPath"] code');
   const firstSample = page.locator('#similar-first');
   const expectedSimilarIds = ['similar-first', 'similar-second', 'similar-third'];
 
+  await testStep('三种拾取保留网页普通点击，Ctrl 左键才采集，蒙版覆盖视口且不拦截操作', async () => {
+    const siteLink = page.locator('#site-link');
+    await siteLink.evaluate((link) => {
+      for (const type of ['pointerdown', 'pointerup', 'click']) {
+        link.addEventListener(type, (event) => {
+          const oldEvents = link.dataset.events || '';
+          link.dataset.events = `${oldEvents}${type}:${event.defaultPrevented};`;
+        });
+      }
+    });
+    for (const name of ['拾取元素', '拾取多个', '拾取相似']) {
+      await siteLink.evaluate((link) => { link.dataset.events = ''; });
+      await root.getByRole('button', {name, exact: true}).click();
+      await mask.waitFor();
+      await picker.getByText('按住 Ctrl 并点击', {exact: true}).waitFor();
+      const maskStyle = await mask.evaluate((element) => {
+        const style = getComputedStyle(element);
+        const {left, top, width, height} = element.getBoundingClientRect();
+        return {
+          color: style.backgroundColor.match(/[\d.]+/g)?.map(Number),
+          pointerEvents: style.pointerEvents,
+          fillsViewport: left === 0 && top === 0 && width === innerWidth && height === innerHeight,
+        };
+      });
+      assert.equal(maskStyle.pointerEvents, 'none');
+      assert.deepEqual(maskStyle.color?.slice(0, 3), [36, 73, 220]);
+      assert.ok(Math.abs(maskStyle.color[3] - 0.08) <= 0.01);
+      assert.equal(maskStyle.fillsViewport, true);
+      assert.equal(await mask.count(), 1);
+      assert.equal(await frame.locator('#xpath-assistant-highlights [data-picker-mask]').count(), 0);
+
+      await siteLink.hover();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await hoverOutline.count(), 0);
+      await siteLink.click();
+      assert.equal(await siteLink.getAttribute('data-events'), 'pointerdown:false;pointerup:false;click:false;');
+      await page.waitForURL(url => url.hash === '#orders');
+      await picker.waitFor();
+      await input.waitFor({state: 'hidden'});
+      assert.equal(await pickerSamples.count(), 0);
+      if (name === '拾取多个') await picker.getByText('已选 0 个', {exact: true}).waitFor();
+      assert.equal(await page.locator('#xpath-assistant-highlights [data-highlight]').count(), 0);
+
+      await page.evaluate(() => history.replaceState(null, '', location.pathname));
+      assert.deepEqual(await hoverToPick(siteLink), ['3px', 'dashed']);
+      await hoverOutline.waitFor({state: 'hidden'});
+      await mask.waitFor();
+      if (name === '拾取元素') {
+        const tabsBefore = await browserTabState();
+        await siteLink.click(pickClick);
+        await input.waitFor();
+        await mask.waitFor({state: 'hidden'});
+        await highlighted(page);
+        assert.match(await input.inputValue(), /site-link/);
+        assert.equal(await siteLink.getAttribute('data-events'), 'pointerdown:false;pointerup:false;click:false;');
+        assert.equal(new URL(page.url()).hash, '');
+        assert.deepEqual(await browserTabState(), tabsBefore);
+      } else {
+        await page.keyboard.press('Escape');
+        await input.waitFor();
+        await mask.waitFor({state: 'hidden'});
+      }
+    }
+  });
+
   await testStep('双样本拾取等待第二次点击，拒绝不同结构后可以直接重新选择', async () => {
     await similar.click();
     await picker.getByText('请选择第一个样本', {exact: true}).waitFor();
-    await firstSample.hover();
-    await highlighted(page, 'hover');
-    await firstSample.click();
+    await hoverToPick(firstSample);
+    await firstSample.click(pickClick);
     await pickerSamples.first().waitFor();
     assert.equal(await pickerSamples.count(), 1);
     assert.match(await pickerSamples.first().textContent(), /similar-first/);
     await picker.getByText('请选择第二个样本', {exact: true}).waitFor();
     await input.waitFor({state: 'hidden'});
+    await mask.waitFor();
 
-    await firstSample.click();
+    await firstSample.click(pickClick);
     await picker.getByText('请选择一个不同的元素作为第二个样本。', {exact: true}).waitFor();
     assert.equal(await pickerSamples.count(), 1);
 
-    await page.locator('#similar-mismatch').click();
+    await page.locator('#similar-mismatch').click(pickClick);
     await picker.getByText('两个样本的结构无法对齐，请重新选择第二个样本。', {exact: true}).waitFor();
     const rejectedSamples = await pickerSamples.allTextContents();
     assert.equal(rejectedSamples.length, 2);
     assert.match(rejectedSamples[0], /similar-first/);
     assert.match(rejectedSamples[1], /similar-mismatch/);
+    await mask.waitFor();
     await page.waitForFunction(() => {
       const sample = document.getElementById('similar-first').getBoundingClientRect();
       const overlay = document.getElementById('xpath-assistant-highlights')?.shadowRoot;
@@ -412,9 +481,10 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
       });
     });
 
-    await page.locator('#similar-second').click();
+    await page.locator('#similar-second').click(pickClick);
     await input.waitFor();
     await picker.waitFor({state: 'hidden'});
+    await mask.waitFor({state: 'hidden'});
     await resultSamples.nth(1).waitFor();
     const acceptedSamples = await resultSamples.allTextContents();
     assert.equal(acceptedSamples.length, 2);
@@ -429,39 +499,44 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
 
   await testStep('Esc 清除尚未完成的相似样本和高亮', async () => {
     await similar.click();
-    await firstSample.hover();
-    await highlighted(page, 'hover');
-    await firstSample.click();
+    await hoverToPick(firstSample);
+    await firstSample.click(pickClick);
     await pickerSamples.first().waitFor();
     await page.keyboard.press('Escape');
     await picker.waitFor({state: 'hidden'});
     await input.waitFor();
     await resultSamples.first().waitFor({state: 'hidden'});
+    await mask.waitFor({state: 'hidden'});
     await highlightsLayer(page).waitFor({state: 'detached'});
 
     await similar.click();
     await picker.getByText('请选择第一个样本', {exact: true}).waitFor();
     assert.equal(await pickerSamples.count(), 0);
-    await firstSample.hover();
-    await highlighted(page, 'hover');
+    await hoverToPick(firstSample);
     await page.keyboard.press('Escape');
     await input.waitFor();
   });
 
   await testStep('单层跨来源 iframe 的双样本和结果沿用两行 XPath', async () => {
     await similar.click();
-    await frame.locator('#similar-first').hover();
-    await highlighted(frame, 'hover');
-    await frame.locator('#similar-first').click();
+    assert.equal(await page.evaluate(() => document.activeElement?.id !== 'child-frame'), true);
+    await hoverToPick(frame.locator('#similar-first'), frame);
+    await frame.locator('#xpath-assistant-highlights [data-highlight="hover"]').waitFor({state: 'hidden'});
+    await mask.waitFor();
+    await frame.locator('#similar-first').click(pickClick);
     await pickerSamples.first().waitFor();
     const childSampleXPath = await pickerSamples.first().textContent();
     assert.match(childSampleXPath, /child-frame[^\n]*\n[^\n]*similar-first/);
     assert.equal(childSampleXPath.split('\n').length, 2);
-    await firstSample.click();
+    await mask.waitFor();
+    assert.equal(await frame.locator('#xpath-assistant-highlights [data-picker-mask]').count(), 0);
+    await firstSample.click(pickClick);
     await picker.getByText('请在第一个样本所在的文档中选择第二个样本。', {exact: true}).waitFor();
     assert.deepEqual(await pickerSamples.allTextContents(), [childSampleXPath]);
-    await frame.locator('#similar-second').click();
+    await mask.waitFor();
+    await frame.locator('#similar-second').click(pickClick);
     await input.waitFor();
+    await mask.waitFor({state: 'hidden'});
     await resultSamples.nth(1).waitFor();
     const samples = await resultSamples.allTextContents();
     assert.equal(samples.length, 2);
@@ -482,28 +557,24 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
 
   await testStep('单点、多点拾取和子框架回传', async () => {
     await root.getByRole('button', { name: '拾取元素', exact: true }).click();
-    await page.locator('#first').hover();
-    assert.deepEqual(await outlineStyle(await highlighted(page, 'hover')), ['3px', 'dashed']);
-    assert.equal(await highlightsLayer(page).evaluate((element) => element.getAnimations().length), 0);
-    await page.locator('#first').click();
+    await hoverToPick(page.locator('#first'));
+    await page.locator('#first').click(pickClick);
     await highlighted(page);
     assert.equal(await highlightsLayer(page).evaluate((element) => element.getAnimations().length), 0);
     await input.waitFor();
     assert.match(await input.inputValue(), /first/);
 
     await root.getByRole('button', { name: '拾取多个', exact: true }).click();
-    await page.locator('#first').hover();
-    await highlighted(page, 'hover');
-    await page.locator('#first').click();
-    await page.locator('#second').click();
+    await hoverToPick(page.locator('#first'));
+    await page.locator('#first').click(pickClick);
+    await page.locator('#second').click(pickClick);
     await page.keyboard.press('Escape');
     await input.waitFor();
     await root.getByText(/2\s*条|1\s*\/\s*2/).first().waitFor();
 
     await root.getByRole('button', { name: '拾取元素', exact: true }).click();
-    await frame.locator('#child').hover();
-    await highlighted(frame, 'hover');
-    await frame.locator('#child').click();
+    await hoverToPick(frame.locator('#child'), frame);
+    await frame.locator('#child').click(pickClick);
     await highlighted(frame);
     await input.waitFor();
     assert.match(await input.inputValue(), /child-frame[^\n]*\n.*child/);
@@ -605,6 +676,18 @@ test('Edge 加载新版扩展并执行用户操作', { timeout: 120000 }, async 
     await input.waitFor();
     await root.getByText('严格 CSP 测试节点', { exact: true }).waitFor();
   });
+
+  async function hoverToPick(target, pageOrFrame = page) {
+    await page.keyboard.down('Control');
+    try {
+      await target.hover();
+      const outline = await highlighted(pageOrFrame, 'hover');
+      assert.equal(await highlightsLayer(pageOrFrame).evaluate((element) => element.getAnimations().length), 0);
+      return await outlineStyle(outline);
+    } finally {
+      await page.keyboard.up('Control');
+    }
+  }
 
   async function staysCollapsed(timeout = 400) {
     await expand.waitFor();

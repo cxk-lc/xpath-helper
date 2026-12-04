@@ -82,6 +82,10 @@ function createHelp() {
     "在要检查的网页点击工具栏上的扩展图标。输入 XPath 后选择「执行并高亮」，也可以在输入框按 ",
     shortcut("Ctrl"), " + ", shortcut("Enter"), " 或 ", shortcut("⌘"), " + ", shortcut("Enter"), "。",
   );
+  const pickerControls = element("p");
+  pickerControls.append(
+    "开启任一拾取模式后，按住 ", shortcut("Ctrl"), " 并左键点击网页元素。直接点击仍可正常使用页面。",
+  );
   const pickingHelp = element("p");
   pickingHelp.append(
     "「拾取元素」生成单个节点的路径。「拾取多个」可连续选择同一框架中的节点，按 ",
@@ -90,7 +94,7 @@ function createHelp() {
   );
   const similarHelp = element("p");
   similarHelp.append(
-    "「拾取相似」依次点击同一网页或 iframe 内的两个不同元素。面板显示两条样本 XPath，并查询提取出的表达式。若两个样本结构无法对齐，重新选择第二个样本即可。按 ",
+    "「拾取相似」依次选择同一网页或 iframe 内的两个不同元素。面板显示两条样本 XPath，并查询提取出的表达式。若两个样本结构无法对齐，重新选择第二个样本即可。按 ",
     shortcut("Esc"), " 取消拾取。",
   );
   const iframeExample = element("pre");
@@ -102,6 +106,7 @@ function createHelp() {
       textContent: "用「上一项」「下一项」或点击命中列表切换结果。在 DOM 分析区查看节点层级和局部源码，复制分析或 AI 提示词。用「清除高亮」移除结果和高亮。",
     }),
     element("h3", { textContent: "在网页中拾取" }),
+    pickerControls,
     pickingHelp,
     similarHelp,
     element("h3", { textContent: "查询 iframe" }),

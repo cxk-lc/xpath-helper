@@ -624,6 +624,8 @@
         element("dt", {}, "执行并高亮"),
         element("dd", {}, element("kbd", {}, "Ctrl"), " / ", element("kbd", {}, "⌘"),
           " + ", element("kbd", {}, "Enter"), " 输入框获得焦点时"),
+        element("dt", {}, "拾取样本"),
+        element("dd", {}, element("kbd", {}, "Ctrl"), " + 点击"),
         element("dt", {}, "结束或取消拾取"),
         element("dd", {}, element("kbd", {}, "Esc"), " 拾取模式开启时")));
     refs.shortcuts.id = "shortcuts";
@@ -709,6 +711,7 @@
     refs.pickerMode = element("strong");
     refs.pickedCount = element("span");
     refs.pickedCount.setAttribute("role", "status");
+    const pickerHint = element("span", {id: "picker-hint"}, "按住 Ctrl 并点击");
     refs.sampleList = element("ol", {className: "sample-list"});
     refs.samplePaths = region("section", "样本 XPath", "sample-paths",
       element("h4", {}, "样本 XPath"), refs.sampleList);
@@ -717,7 +720,8 @@
     refs.picker = region("aside", "拾取状态", "picker",
       element("div", {className: "picker-controls"},
         element("span", {className: "brand"}, "⌖"),
-        element("div", {className: "picker-text"}, refs.pickerMode, refs.pickedCount), stop));
+        element("div", {className: "picker-text"}, refs.pickerMode, pickerHint, refs.pickedCount), stop));
+    refs.picker.setAttribute("aria-describedby", pickerHint.id);
     current.shadow.append(refs.panel, refs.ball, refs.picker);
     current.shadow.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || refs.shortcuts.hidden) return;

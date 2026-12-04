@@ -2,7 +2,9 @@ const tabOperations = new Map();
 const panelCommands = new Set([
   'xpath:query', 'xpath:focus', 'xpath:clear', 'xpath:picker-start', 'xpath:picker-stop',
 ]);
-const pickerCommands = new Set(['xpath:frame-picked', 'xpath:frame-picker-ended', 'xpath:frame-picker-wrong-document']);
+const pickerCommands = new Set([
+  'xpath:frame-picked', 'xpath:frame-picker-ended', 'xpath:frame-picker-wrong-document', 'xpath:frame-picker-modifier',
+]);
 
 function queueTabOperation(tabId, task) {
   const pending = tabOperations.get(tabId) || Promise.resolve();
@@ -200,6 +202,13 @@ async function forwardPicker(tabId, message, sender) {
 
   const frame = frames.find(item => item.frameId === sender.frameId && (!sender.documentId || item.documentId === sender.documentId));
   if (!frame) return {ok: false};
+  if (message.type === 'xpath:frame-picker-modifier') {
+    if (typeof message.ctrlKey !== 'boolean') return {ok: false};
+    await broadcastFrames(tabId, frames.filter(other => other.frameId !== frame.frameId), {
+      type: message.type, id: session.id, ctrlKey: message.ctrlKey,
+    });
+    return {ok: true};
+  }
   const outsideSampleDocument = session.frameId !== undefined && (
     session.frameId !== frame.frameId || (session.documentId && session.documentId !== frame.documentId)
   );

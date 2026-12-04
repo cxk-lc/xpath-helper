@@ -5,11 +5,14 @@
   const htmlNamespace = 'http://www.w3.org/1999/xhtml';
   const panelId = 'xpath-assistant-root';
   const panelMarker = Symbol.for('xpath-assistant-panel-host');
+  const matchColor = '#2449dc';
+  const matchFill = `${matchColor}14`;
   const elements = new Map();
   let nextIndex = 0;
   let activeElement = null;
   let hoverElement = null;
   let overlay = null;
+  let pickerMask = null;
   let highlightLayer = null;
   let highlightFlash = null;
   let drawRequest = 0;
@@ -234,7 +237,9 @@
     if (drawRequest) cancelAnimationFrame(drawRequest);
     drawRequest = 0;
     const sample = picker?.sample?.node;
-    if (!elements.size && !hoverElement && !sample?.isConnected) {
+    const showMask = picker && window.top === window;
+    if (!showMask) pickerMask?.remove();
+    if (!showMask && !elements.size && !hoverElement && !sample?.isConnected) {
       overlay?.remove();
       return;
     }
@@ -246,6 +251,12 @@
       highlightLayer.dataset.highlightLayer = '';
       overlay.attachShadow({mode: 'open'}).append(highlightLayer);
     }
+    if (showMask && !pickerMask?.parentNode) {
+      pickerMask ??= document.createElement('div');
+      pickerMask.dataset.pickerMask = '';
+      pickerMask.style.cssText = `position:fixed;inset:0;background:${matchFill};pointer-events:none`;
+      highlightLayer.before(pickerMask);
+    }
     if (!overlay.isConnected) document.documentElement.append(overlay);
     const outlines = document.createDocumentFragment();
     const visibleElements = new Set(elements.values());
@@ -256,11 +267,11 @@
       const {left, top, right, bottom, width, height} = element.getBoundingClientRect();
       if (!width || !height || right < 0 || bottom < 0 || left > innerWidth || top > innerHeight) continue;
       const kind = element === hoverElement ? 'hover' : element === activeElement ? 'active' : 'match';
-      const color = kind === 'hover' ? '#b45309' : '#2449dc';
+      const color = kind === 'hover' ? '#b45309' : matchColor;
       const line = kind === 'active' ? '5px solid' : kind === 'hover' ? '3px dashed' : '4px solid';
       const outline = document.createElement('div');
       outline.dataset.highlight = kind;
-      outline.style.cssText = `position:fixed;box-sizing:border-box;pointer-events:none;border:${line} ${color};border-radius:3px;left:${left}px;top:${top}px;width:${width}px;height:${height}px;background:${kind === 'hover' ? '#f59e0b20' : '#2449dc14'}`;
+      outline.style.cssText = `position:fixed;box-sizing:border-box;pointer-events:none;border:${line} ${color};border-radius:3px;left:${left}px;top:${top}px;width:${width}px;height:${height}px;background:${kind === 'hover' ? '#f59e0b20' : matchFill}`;
       outlines.append(outline);
     }
     highlightLayer.replaceChildren(outlines);
@@ -416,15 +427,11 @@
   }
 
   function stopPicking() {
-    const hadSample = Boolean(picker?.sample);
-    picker?.events.abort();
+    if (!picker) return;
+    picker.events.abort();
     picker = null;
-    if (hadSample) {
-      hoverElement = null;
-      drawHighlights();
-    } else {
-      setHover(null);
-    }
+    hoverElement = null;
+    drawHighlights();
   }
 
   function forwardPick(data) {
@@ -463,8 +470,23 @@
     forwardPick({...message, ...result, samplePaths, done: true});
   }
 
+  function isPickerSelection(event) {
+    return event.ctrlKey && event.button === 0;
+  }
+
+  function updatePickerHover(ctrlKey) {
+    const node = picker.pointerTarget;
+    const selected = picker.selected.has(node) || picker.sample?.node === node;
+    setHover(ctrlKey && picker.selectable && !selected ? node : null);
+  }
+
+  function updatePickerModifier(ctrlKey) {
+    updatePickerHover(ctrlKey);
+    forwardPick({type: 'xpath:frame-picker-modifier', id: picker.id, ctrlKey});
+  }
+
   function selectFromPicker(event) {
-    if (event.button !== 0) return;
+    if (!isPickerSelection(event)) return;
     const node = targetFrom(event);
     if (!node) return;
     event.preventDefault();
@@ -505,18 +527,21 @@
   function startPicking(id, mode) {
     stopPicking();
     const events = new AbortController();
-    picker = {id, mode, selected: new Set(), events, selectable: true};
+    picker = {id, mode, selected: new Set(), events, selectable: true, pointerTarget: null};
+    drawHighlights();
     const options = {capture: true, signal: events.signal};
     window.addEventListener('pointermove', event => {
-      const target = targetFrom(event);
-      if (picker.selectable) setHover(picker.selected.has(target) || picker.sample?.node === target ? null : target);
+      picker.pointerTarget = targetFrom(event);
+      updatePickerHover(event.ctrlKey);
     }, options);
     window.addEventListener('pointerout', event => {
-      if (!event.relatedTarget) setHover(null);
+      if (event.relatedTarget) return;
+      picker.pointerTarget = null;
+      setHover(null);
     }, options);
     for (const type of ['pointerdown', 'pointerup']) {
       window.addEventListener(type, event => {
-        if (event.button === 0 && targetFrom(event)) {
+        if (isPickerSelection(event) && targetFrom(event)) {
           event.preventDefault();
           event.stopImmediatePropagation();
         }
@@ -524,12 +549,17 @@
     }
     window.addEventListener('click', selectFromPicker, options);
     window.addEventListener('keydown', event => {
+      if (event.key === 'Control' && !event.repeat) updatePickerModifier(event.ctrlKey);
       if (event.key !== 'Escape') return;
       event.preventDefault();
       event.stopImmediatePropagation();
       stopPicking();
       forwardPick({type: 'xpath:frame-picker-ended', id});
     }, options);
+    window.addEventListener('keyup', event => {
+      if (event.key === 'Control') updatePickerModifier(event.ctrlKey);
+    }, options);
+    window.addEventListener('blur', () => setHover(null), {signal: events.signal});
   }
 
   function handleFrameMessage(message) {
@@ -571,6 +601,9 @@
         return {ok: true};
       case 'xpath:frame-picker-stop':
         stopPicking();
+        return {ok: true};
+      case 'xpath:frame-picker-modifier':
+        if (picker?.id === message.id) updatePickerHover(message.ctrlKey);
         return {ok: true};
       case 'xpath:frame-picker-lock':
         if (picker) {
